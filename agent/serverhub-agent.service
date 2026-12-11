@@ -8,7 +8,7 @@ Restart=always
 RestartSec=5
 Environment=SERVERHUB_PORT=9900
 Environment=SERVERHUB_BIND=127.0.0.1
-Environment=SERVERHUB_TOKEN=yanxin
+Environment=SERVERHUB_TOKEN=你的令牌
 
 [Install]
 WantedBy=multi-user.target

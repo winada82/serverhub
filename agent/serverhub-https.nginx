@@ -5,10 +5,10 @@ server {
     listen [::]:9800 ssl;
     listen 9443 ssl;
     listen [::]:9443 ssl;
-    server_name fuxina.com www.fuxina.com _;
+    server_name your-domain.com www.your-domain.com _;
 
-    ssl_certificate     /etc/nginx/ssl/letsencrypt/fuxina.com.fullchain.cer;
-    ssl_certificate_key /etc/nginx/ssl/letsencrypt/fuxina.com.key;
+    ssl_certificate     /etc/nginx/ssl/letsencrypt/your-domain.com.fullchain.cer;
+    ssl_certificate_key /etc/nginx/ssl/letsencrypt/your-domain.com.key;
 
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
