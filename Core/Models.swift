@@ -93,6 +93,8 @@ struct AIComputeEntry: Codable, Identifiable {
     var pid: Int
     var vramMB: Int
     var type: String        // 已识别的类型, 空 = 未知进程
+    var model: String?      // 载入的模型文件名
+    var name: String?       // 进程名 (兜底显示)
 }
 
 struct AIInfo: Codable {

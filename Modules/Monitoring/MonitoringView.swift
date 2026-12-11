@@ -75,6 +75,10 @@ struct MonitoringContent: View {
                 if qb.isLoggedIn, let transfer = qb.transfer {
                     qbSummaryCard(transfer)
                 }
+                let loadedModels = (store.ai?.compute ?? []).filter { $0.vramMB > 0 }
+                if !loadedModels.isEmpty {
+                    aiModelCard(loadedModels)
+                }
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -281,6 +285,38 @@ struct MonitoringContent: View {
                 LabeledRow(icon: "square.and.arrow.down", text: "下载 \(qb.downloadingCount) 个")
                 LabeledRow(icon: "square.and.arrow.up", text: "做种 \(qb.seedingCount) 个")
                 LabeledRow(icon: "exclamationmark.triangle", text: "错误 \(qb.errorCount) 个")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 显存载入的 AI 模型卡片
+    private func aiModelCard(_ entries: [AIComputeEntry]) -> some View {
+        MetricCard(title: "AI 模型", systemImage: "brain.filled.head.profile") {
+            ForEach(entries) { entry in
+                HStack(spacing: 10) {
+                    Image(systemName: "cpu")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        let model = entry.model ?? ""
+                        Text(model.isEmpty
+                             ? ((entry.name ?? "").isEmpty ? "未知进程" : (entry.name ?? ""))
+                             : model)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        if !model.isEmpty {
+                            Text(entry.type.isEmpty ? "PID \(entry.pid)" : "\(entry.type) · PID \(entry.pid)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(String(format: "%.1f GB", Double(entry.vramMB) / 1024))
+                        .font(.headline)
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                }
+                .padding(.vertical, 2)
             }
             Spacer(minLength: 0)
         }

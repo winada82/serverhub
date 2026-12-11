@@ -12,6 +12,8 @@ final class MetricsStore: ObservableObject {
     @Published var lastUpdated: Date?
     @Published var cpuHistory: [Double] = []
     @Published var memHistory: [Double] = []
+    @Published var ai: AIInfo?
+    private var lastAIFetch = Date.distantPast
     @Published var alerts: [AlertRecord] = []
     /// 当前未处理的告警 (最近一条, 用于红色横幅)
     @Published var activeAlert: AlertRecord?
@@ -50,6 +52,7 @@ final class MetricsStore: ObservableObject {
         appConfig = updated
         ConfigStore.save(updated)
         metrics = nil
+        ai = nil
         cpuHistory = []
         memHistory = []
         start()
@@ -63,6 +66,7 @@ final class MetricsStore: ObservableObject {
         appConfig = updated
         ConfigStore.save(updated)
         metrics = nil
+        ai = nil
         cpuHistory = []
         memHistory = []
         start()
@@ -75,6 +79,7 @@ final class MetricsStore: ObservableObject {
         appConfig = updated
         ConfigStore.save(updated)
         metrics = nil
+        ai = nil
         cpuHistory = []
         memHistory = []
         start()
@@ -106,6 +111,7 @@ final class MetricsStore: ObservableObject {
         do {
             let result = try await client.fetchMetrics(config: config)
             applyMetrics(result)
+            await refreshAI()
             lastError = nil
         } catch {
             let code = (error as? URLError)?.code
@@ -127,6 +133,14 @@ final class MetricsStore: ObservableObject {
             }
         }
         isLoading = false
+    }
+
+    /// AI 显存模型信息 (nvidia-smi 较重, 每 30 秒刷新一次)
+    func refreshAI() async {
+        guard !config.host.isEmpty else { return }
+        guard Date().timeIntervalSince(lastAIFetch) >= 25 else { return }
+        lastAIFetch = .now
+        ai = try? await client.fetchAI(config: config)
     }
 
     private func applyMetrics(_ result: ServerMetrics) {

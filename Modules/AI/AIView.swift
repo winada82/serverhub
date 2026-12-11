@@ -136,9 +136,12 @@ struct AIView: View {
     private func computeRow(_ entry: AIComputeEntry) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.type.isEmpty ? "未知进程" : entry.type)
+                Text((entry.model ?? "").isEmpty
+                     ? ((entry.name ?? "").isEmpty ? (entry.type.isEmpty ? "未知进程" : entry.type) : (entry.name ?? ""))
+                     : (entry.model ?? ""))
                     .font(.body)
-                Text("PID \(entry.pid)")
+                    .lineLimit(1)
+                Text([entry.type, "PID \(entry.pid)"].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

@@ -373,6 +373,39 @@ def _extract_model(args):
     return ""
 
 
+def _proc_name(pid):
+    try:
+        with open("/proc/%d/comm" % pid, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _resolve_model(pid):
+    """从进程 cmdline 解析模型名称 (模型文件 / pack / config 路径)"""
+    import re
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            args = f.read().decode("utf-8", "replace").replace("\0", " ").strip()
+    except Exception:
+        return ""
+    m = _extract_model(args)
+    if m:
+        return m
+    for pat in (r"--pack[ =](\S+)", r"--config[ =](\S+)", r"--native[ =](\S+)",
+                r"--model[ =](\S+)", r"-m[ =](\S+)", r"--mmproj[ =](\S+)"):
+        m = re.search(pat, args)
+        if m:
+            path = m.group(1).strip("\"'").rstrip("/")
+            base = path.rsplit("/", 1)[-1]
+            for ext in (".json", ".yaml", ".yml"):
+                if base.endswith(ext):
+                    base = base[: -len(ext)]
+            if base:
+                return base
+    return ""
+
+
 def read_ai():
     """检测 AI 推理进程 (llama.cpp / sd.cpp / strata / ollama / vllm) 及显存占用"""
     procs = []
@@ -414,10 +447,17 @@ def read_ai():
     compute = []
     for pid_s, mb in vram.items():
         typ = ""
+        model = ""
         for p in procs:
             if p["pid"] == pid_s:
                 typ = p["type"]
-        compute.append({"pid": pid_s, "vramMB": mb, "type": typ})
+                model = p["model"]
+        if not model:
+            model = _resolve_model(pid_s)
+        compute.append({
+            "pid": pid_s, "vramMB": mb, "type": typ,
+            "model": model, "name": _proc_name(pid_s),
+        })
     return {"processes": procs, "compute": compute}
 
 
