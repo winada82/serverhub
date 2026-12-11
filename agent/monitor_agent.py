@@ -39,8 +39,38 @@ _last_net = {"t": 0.0, "io": None}
 
 # ---------------------------------------------------------------- 采集
 
+_ipmi_fans_cache = {"t": 0.0, "fans": None}
+_ipmi_fans_lock = threading.Lock()
+
+
+def _read_ipmi_fans():
+    """机箱风扇 (服务器 BMC/IPMI, 如 Dell iDRAC); ipmitool 较慢, 缓存 30 秒"""
+    now = time.time()
+    with _ipmi_fans_lock:
+        if _ipmi_fans_cache["fans"] is not None and now - _ipmi_fans_cache["t"] < 30:
+            return _ipmi_fans_cache["fans"]
+        fans = []
+        try:
+            if os.path.exists("/dev/ipmi0") and shutil.which("ipmitool"):
+                out = subprocess.check_output(
+                    ["ipmitool", "sdr", "type", "Fan"], text=True, timeout=8)
+                for line in out.splitlines():
+                    parts = [p.strip() for p in line.split("|")]
+                    if len(parts) >= 5 and "RPM" in parts[4]:
+                        try:
+                            rpm = int(float(parts[4].split()[0]))
+                        except ValueError:
+                            continue
+                        fans.append({"name": "机箱 %s" % parts[0], "rpm": rpm})
+        except Exception:
+            fans = []
+        _ipmi_fans_cache["t"] = now
+        _ipmi_fans_cache["fans"] = fans
+        return fans
+
+
 def read_fans():
-    fans = []
+    fans = _read_ipmi_fans()
     if not shutil.which("sensors"):
         return fans
     try:
