@@ -15,9 +15,10 @@ struct APIClient {
     }
 
     func fetchMetrics(config: ServerConfig) async throws -> ServerMetrics {
-        guard var components = URLComponents(), !config.host.isEmpty else {
+        guard !config.host.isEmpty else {
             throw APIError.badURL(config.host)
         }
+        var components = URLComponents()
         components.scheme = "http"
         components.host = config.host
         components.port = config.port
