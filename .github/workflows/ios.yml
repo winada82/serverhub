@@ -15,6 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -45,3 +48,4 @@ jobs:
           name: ServerHub-unsigned-ipa
           path: build/Build/Products/Release-iphoneos/ServerHub-unsigned.ipa
           retention-days: 14
+
