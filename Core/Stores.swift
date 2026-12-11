@@ -104,6 +104,9 @@ final class QBittorrentStore: ObservableObject {
     @Published var isLoggedIn = false
     @Published var isLoading = false
 
+    /// qBittorrent 会话 cookie (动态名称如 QBT_SID_8085, 手动解析并附加到后续请求)
+    private var cookieHeader: String?
+
     private var pollTask: Task<Void, Never>?
     private let cookieSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -119,6 +122,10 @@ final class QBittorrentStore: ObservableObject {
     func updateConfig(_ newConfig: QBConfig) {
         config = newConfig
         QBConfigStore.save(newConfig)
+        isLoggedIn = false
+        cookieHeader = nil
+        transfer = nil
+        torrents = []
         start()
     }
 
@@ -165,11 +172,19 @@ final class QBittorrentStore: ObservableObject {
         return components.url
     }
 
+    private func getWithCookie(_ url: URL) async throws -> (Data, URLResponse) {
+        var request = URLRequest(url: url)
+        if let cookieHeader {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        return try await cookieSession.data(for: request)
+    }
+
     func refresh() async {
         guard let base = baseURL() else { return }
         isLoading = true
         do {
-            // 登录 (qBittorrent 用 SID cookie 保持会话, 重复登录会自动续用)
+            // 登录: qBittorrent 成功返回 200/204, 失败返回 403, 会话 cookie 在 Set-Cookie 头里
             if !isLoggedIn {
                 var loginRequest = URLRequest(url: base.appendingPathComponent("/api/v2/auth/login"))
                 loginRequest.httpMethod = "POST"
@@ -178,31 +193,47 @@ final class QBittorrentStore: ObservableObject {
                 let pass = config.password.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
                 loginRequest.httpBody = "username=\(user)&password=\(pass)".data(using: .utf8)
                 let (_, response) = try await cookieSession.data(for: loginRequest)
-                if let http = response as? HTTPURLResponse {
-                    // qBittorrent 登录成功返回 200 或 204, 失败返回 403
-                    if http.statusCode == 200 || http.statusCode == 204 {
-                        isLoggedIn = true
-                    } else if http.statusCode == 403 {
-                        throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "用户名或密码错误 (403)"])
-                    } else {
-                        throw NSError(domain: "QB", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "登录失败 HTTP \(http.statusCode)"])
-                    }
-                } else {
+                guard let http = response as? HTTPURLResponse else {
                     throw NSError(domain: "QB", code: -1, userInfo: [NSLocalizedDescriptionKey: "登录失败: 服务器无响应"])
+                }
+                switch http.statusCode {
+                case 200, 204:
+                    guard let setCookie = http.value(forHTTPHeaderField: "Set-Cookie"),
+                          let pair = setCookie.split(separator: ";").first.map(String.init)?
+                            .trimmingCharacters(in: .whitespaces),
+                          pair.contains("=") else {
+                        throw NSError(domain: "QB", code: -2, userInfo: [NSLocalizedDescriptionKey: "登录成功但未收到会话 Cookie"])
+                    }
+                    cookieHeader = pair
+                    isLoggedIn = true
+                case 403:
+                    throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "用户名或密码错误 (403)"])
+                default:
+                    throw NSError(domain: "QB", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "登录失败 HTTP \(http.statusCode)"])
                 }
             }
 
-            let (transferData, _) = try await cookieSession.data(from: base.appendingPathComponent("/api/v2/transfer/info"))
+            let (transferData, transferResponse) = try await getWithCookie(base.appendingPathComponent("/api/v2/transfer/info"))
+            if let http = transferResponse as? HTTPURLResponse, http.statusCode == 403 {
+                isLoggedIn = false
+                cookieHeader = nil
+                throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "会话已过期, 稍后自动重连"])
+            }
             transfer = try JSONDecoder().decode(QBTransferInfo.self, from: transferData)
 
-            let (torrentData, _) = try await cookieSession.data(from: base.appendingPathComponent("/api/v2/torrents/info"))
+            let (torrentData, _) = try await getWithCookie(base.appendingPathComponent("/api/v2/torrents/info"))
             torrents = (try? JSONDecoder().decode([QBTorrent].self, from: torrentData)) ?? []
 
             lastError = nil
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            // 任务取消, 静默忽略
+        } catch is CancellationError {
+            // 任务取消, 静默忽略
         } catch {
-            let where_ = baseURL().map { "\($0.scheme)://\($0.host):\($0.port ?? 0)" } ?? "未配置"
+            let where_ = baseURL().map { "\($0.scheme ?? "?")://\($0.host ?? "?"):\($0.port ?? 0)" } ?? "未配置"
             lastError = "\(error.localizedDescription)\n请求地址: \(where_)"
             isLoggedIn = false
+            cookieHeader = nil
         }
         isLoading = false
     }
