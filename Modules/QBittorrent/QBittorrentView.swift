@@ -182,7 +182,7 @@ struct QBittorrentView: View {
     private var torrentList: some View {
         let items = matches(filter: filter)
         return MetricCard(
-            title: "任务列表 (共 \(qb.torrents.count) 个, 显示 \(items.count) 个)",
+            title: "任务列表 (共 \(qb.torrents.count) 个 · 上传 \(qb.uploadingCount) 个 · 显示 \(items.count) 个)",
             systemImage: "square.grid.2x2"
         ) {
             if qb.torrentsLoading && qb.torrents.isEmpty {

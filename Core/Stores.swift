@@ -137,6 +137,11 @@ final class QBittorrentStore: ObservableObject {
         torrents.filter { QBState.isError($0.state) }.count
     }
 
+    /// 正在上传的种子数量 (做种且活跃)
+    var uploadingCount: Int {
+        torrents.filter { ["uploading", "forcedUP", "stalledUP"].contains($0.state) }.count
+    }
+
     init() {
         config = QBConfigStore.load()
         if !config.host.isEmpty { start() }
