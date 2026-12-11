@@ -114,7 +114,7 @@ struct APIClient {
 
     // MARK: 硬件健康
 
-    private func get<T: Decodable>(config: ServerConfig, path: String, timeout: TimeInterval = 15, as type: T.Type) async throws -> T {
+    private func get<T: Decodable>(config: ServerConfig, path: String, timeout: TimeInterval = 15, as type: T.Type = T.self) async throws -> T {
         let url = try makeURL(config: config, path: path)
         var request = authedRequest(config: config, url: url)
         request.timeoutInterval = timeout

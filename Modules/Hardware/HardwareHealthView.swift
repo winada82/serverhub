@@ -383,7 +383,7 @@ struct HardwareHealthView: View {
                             .font(.caption)
                             .monospacedDigit()
                     } else {
-                        Text(Fmt.bytes(Int(proc.memMB) * 1048576))
+                        Text(Fmt.bytes(Int64(proc.memMB) * 1048576))
                             .font(.caption)
                             .monospacedDigit()
                     }
