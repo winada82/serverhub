@@ -139,12 +139,29 @@ final class QBittorrentStore: ObservableObject {
         pollTask = nil
     }
 
+    /// 归一化用户输入的地址, 兼容 "nasss.cn" / "nasss.cn:8085" / "https://nasss.cn:8085" / 带路径 等写法
+    static func normalize(raw: String, fallbackHTTPS: Bool) -> (host: String, port: Int?, https: Bool) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var https = fallbackHTTPS
+        if s.lowercased().hasPrefix("https://") { s = String(s.dropFirst(8)); https = true }
+        else if s.lowercased().hasPrefix("http://") { s = String(s.dropFirst(7)); https = false }
+        if let slash = s.firstIndex(of: "/") { s = String(s[..<slash]) }
+        var port: Int?
+        if let colon = s.lastIndex(of: ":"),
+           let p = Int(s[s.index(after: colon)...]), p > 0, p < 65_536 {
+            port = p
+            s = String(s[..<colon])
+        }
+        return (host: s, port: port, https: https)
+    }
+
     private func baseURL() -> URL? {
-        guard !config.host.isEmpty else { return nil }
+        let n = Self.normalize(raw: config.host, fallbackHTTPS: config.useHTTPS)
+        guard !n.host.isEmpty else { return nil }
         var components = URLComponents()
-        components.scheme = config.useHTTPS ? "https" : "http"
-        components.host = config.host
-        components.port = config.port
+        components.scheme = n.https ? "https" : "http"
+        components.host = n.host
+        components.port = n.port ?? config.port
         return components.url
     }
 
@@ -161,10 +178,17 @@ final class QBittorrentStore: ObservableObject {
                 let pass = config.password.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
                 loginRequest.httpBody = "username=\(user)&password=\(pass)".data(using: .utf8)
                 let (_, response) = try await cookieSession.data(for: loginRequest)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                    isLoggedIn = true
+                if let http = response as? HTTPURLResponse {
+                    // qBittorrent 登录成功返回 200 或 204, 失败返回 403
+                    if http.statusCode == 200 || http.statusCode == 204 {
+                        isLoggedIn = true
+                    } else if http.statusCode == 403 {
+                        throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "用户名或密码错误 (403)"])
+                    } else {
+                        throw NSError(domain: "QB", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "登录失败 HTTP \(http.statusCode)"])
+                    }
                 } else {
-                    throw NSError(domain: "QB", code: 401, userInfo: [NSLocalizedDescriptionKey: "登录失败, 请检查用户名密码"])
+                    throw NSError(domain: "QB", code: -1, userInfo: [NSLocalizedDescriptionKey: "登录失败: 服务器无响应"])
                 }
             }
 
@@ -176,7 +200,8 @@ final class QBittorrentStore: ObservableObject {
 
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            let where_ = baseURL().map { "\($0.scheme)://\($0.host):\($0.port ?? 0)" } ?? "未配置"
+            lastError = "\(error.localizedDescription)\n请求地址: \(where_)"
             isLoggedIn = false
         }
         isLoading = false
