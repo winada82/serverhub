@@ -111,4 +111,67 @@ struct APIClient {
         }
         return try JSONDecoder().decode(ExecResult.self, from: data)
     }
+
+    // MARK: 硬件健康
+
+    private func get<T: Decodable>(config: ServerConfig, path: String, timeout: TimeInterval = 15, as type: T.Type) async throws -> T {
+        let url = try makeURL(config: config, path: path)
+        var request = authedRequest(config: config, url: url)
+        request.timeoutInterval = timeout
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw APIError.http(http.statusCode)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func fetchHardware(config: ServerConfig) async throws -> HardwareInfo {
+        try await get(config: config, path: "/api/v1/hardware", timeout: 30)
+    }
+
+    func fetchSEL(config: ServerConfig) async throws -> [String] {
+        struct Wrapper: Codable { var events: [String] }
+        return try await get(config: config, path: "/api/v1/sel", timeout: 40, as: Wrapper.self).events
+    }
+
+    func fetchSmart(config: ServerConfig) async throws -> [SmartDisk] {
+        struct Wrapper: Codable { var disks: [SmartDisk] }
+        return try await get(config: config, path: "/api/v1/smart", timeout: 90, as: Wrapper.self).disks
+    }
+
+    func fetchCerts(config: ServerConfig) async throws -> [CertInfo] {
+        struct Wrapper: Codable { var certs: [CertInfo] }
+        return try await get(config: config, path: "/api/v1/certs", timeout: 30, as: Wrapper.self).certs
+    }
+
+    func fetchProbes(config: ServerConfig) async throws -> [ProbeResult] {
+        struct Wrapper: Codable { var probes: [ProbeResult] }
+        return try await get(config: config, path: "/api/v1/probes", timeout: 40, as: Wrapper.self).probes
+    }
+
+    func fetchUpdates(config: ServerConfig) async throws -> UpdateInfo {
+        try await get(config: config, path: "/api/v1/updates", timeout: 100)
+    }
+
+    func fetchTop(config: ServerConfig) async throws -> TopInfo {
+        try await get(config: config, path: "/api/v1/top", timeout: 30)
+    }
+
+    func fetchAIModels(config: ServerConfig) async throws -> AIModelsInfo {
+        try await get(config: config, path: "/api/v1/ai_props", timeout: 20)
+    }
+
+    func postPower(config: ServerConfig, action: String) async throws -> PowerResult {
+        let url = try makeURL(config: config, path: "/api/v1/power")
+        var request = authedRequest(config: config, url: url)
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(["action": action])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw APIError.http(http.statusCode)
+        }
+        return try JSONDecoder().decode(PowerResult.self, from: data)
+    }
 }

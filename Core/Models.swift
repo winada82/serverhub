@@ -108,6 +108,99 @@ struct ContainerItem: Codable, Identifiable {
     var image: String
     var status: String
     var ports: String
+    var cpu: String?
+    var memPerc: String?
+    var net: String?
+}
+
+// MARK: - 硬件健康
+
+struct IPMITempItem: Codable {
+    var name: String
+    var c: Double
+}
+
+struct PSUItem: Codable {
+    var name: String
+    var status: String
+    var reading: String
+}
+
+struct HardwareInfo: Codable {
+    var available: Bool = false
+    var powerW: Double?
+    var temps: [IPMITempItem] = []
+    var psu: [PSUItem] = []
+    var updatedAt: Double?
+}
+
+struct SmartDisk: Codable, Identifiable {
+    var id: String { dev }
+    var dev: String
+    var model: String
+    var serial: String
+    var healthOK: Bool?
+    var tempC: Double?
+    var powerOnHours: Double?
+    var lifeUsedPct: Int?
+    var reallocated: Int?
+}
+
+struct CertInfo: Codable, Identifiable {
+    var id: String { name + path }
+    var name: String
+    var path: String
+    var daysLeft: Int
+}
+
+struct ProbeResult: Codable, Identifiable {
+    var id: String { url }
+    var name: String
+    var url: String
+    var ok: Bool
+    var code: Int?
+    var ms: Int?
+    var error: String
+}
+
+struct UpdateInfo: Codable {
+    var count: Int
+    var packages: [String]
+    var rebootRequired: Bool
+}
+
+struct TopProc: Codable, Identifiable {
+    var id: Int { pid }
+    var pid: Int
+    var name: String
+    var cpu: Double
+    var memMB: Double
+}
+
+struct TopInfo: Codable {
+    var cpu: [TopProc] = []
+    var mem: [TopProc] = []
+}
+
+struct AIModelEntry: Codable, Identifiable {
+    var id: String { modelID }
+    var modelID: String
+    var loaded: Bool
+    enum CodingKeys: String, CodingKey {
+        case modelID = "id"
+        case loaded
+    }
+}
+
+struct AIModelsInfo: Codable {
+    var available: Bool = false
+    var models: [AIModelEntry] = []
+    var error: String = ""
+}
+
+struct PowerResult: Codable {
+    var ok: Bool
+    var message: String
 }
 
 // MARK: - qBittorrent 种子状态工具

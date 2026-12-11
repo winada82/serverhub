@@ -84,6 +84,19 @@ struct ServicesView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let cpu = container.cpu, !cpu.isEmpty {
+                            HStack(spacing: 12) {
+                                Label(cpu, systemImage: "cpu")
+                                if let mem = container.memPerc {
+                                    Label(mem, systemImage: "memorychip")
+                                }
+                                if let net = container.net {
+                                    Label(net, systemImage: "network")
+                                }
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
                         if !container.ports.isEmpty {
                             Text(container.ports)
                                 .font(.caption2)

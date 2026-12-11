@@ -33,6 +33,9 @@ struct ModulesView: View {
             Module(name: "AI 推理", icon: "brain", tint: .purple,
                    description: "自动发现 llama.cpp / sd.cpp / strata 等推理服务及显存载入模型",
                    destination: AnyView(AIView())),
+            Module(name: "硬件健康", icon: "waveform.path.ecg", tint: .mint,
+                   description: "功耗 / 温度 / 电源 / 磁盘 SMART / 证书 / 探活 / 系统更新",
+                   destination: AnyView(HardwareHealthView())),
         ]
     }
 
