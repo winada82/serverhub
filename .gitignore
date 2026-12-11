@@ -10,3 +10,8 @@ DerivedData/
 
 # Python agent
 agent/__pycache__/
+
+dist/
+ci-log.txt
+ServerHub-unsigned.zip
+
