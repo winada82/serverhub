@@ -29,6 +29,7 @@ except ImportError:
 
 TOKEN = os.environ.get("SERVERHUB_TOKEN", "")
 PORT = int(os.environ.get("SERVERHUB_PORT", "9800"))
+BIND = os.environ.get("SERVERHUB_BIND", "0.0.0.0")
 
 _last_net = {"t": 0.0, "io": None}
 
@@ -191,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = ThreadingHTTPServer((BIND, PORT), Handler)
     print("ServerHub Agent 已启动: http://0.0.0.0:%d/api/v1/metrics" % PORT)
     if TOKEN:
         print("Token 校验: 开启")

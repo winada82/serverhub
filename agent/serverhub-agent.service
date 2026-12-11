@@ -6,7 +6,8 @@ After=network.target
 ExecStart=/usr/bin/python3 /opt/serverhub/monitor_agent.py
 Restart=always
 RestartSec=5
-Environment=SERVERHUB_PORT=9800
+Environment=SERVERHUB_PORT=9900
+Environment=SERVERHUB_BIND=127.0.0.1
 #Environment=SERVERHUB_TOKEN=你的令牌
 
 [Install]

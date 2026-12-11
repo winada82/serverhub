@@ -1,6 +1,8 @@
-# ServerHub 监控 HTTPS 反向代理 (9443 HTTPS -> 127.0.0.1:9800)
+# ServerHub 监控 HTTPS 反向代理 (9800/9443 HTTPS -> 127.0.0.1:9900)
 
 server {
+    listen 9800 ssl;
+    listen [::]:9800 ssl;
     listen 9443 ssl;
     listen [::]:9443 ssl;
     server_name fuxina.com www.fuxina.com _;
@@ -17,7 +19,7 @@ server {
     error_log  /var/log/nginx/serverhub-https.error.log;
 
     location / {
-        proxy_pass http://127.0.0.1:9800;
+        proxy_pass http://127.0.0.1:9900;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
