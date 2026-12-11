@@ -187,11 +187,13 @@ struct QBSettingsView: View {
                         .keyboardType(.numberPad)
                     Toggle("使用 HTTPS", isOn: $useHTTPS)
                 }
-                Section("WebUI 账号") {
+                Section {
                     TextField("用户名", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("密码", text: $password)
+                } header: {
+                    Text("WebUI 账号")
                 } footer: {
                     Text("对应 qBittorrent 设置 → WebUI 里的地址、端口和用户名密码")
                 }
