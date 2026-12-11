@@ -19,7 +19,7 @@ struct APIClient {
             throw APIError.badURL(config.host)
         }
         var components = URLComponents()
-        components.scheme = "http"
+        components.scheme = config.useHTTPS ? "https" : "http"
         components.host = config.host
         components.port = config.port
         components.path = "/api/v1/metrics"

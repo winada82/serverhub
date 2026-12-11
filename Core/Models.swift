@@ -8,6 +8,7 @@ struct ServerConfig: Codable, Equatable {
     var port: Int = 9800
     var token: String = ""         // 可选, 与 Agent 端 SERVERHUB_TOKEN 一致
     var pollingSeconds: Int = 10   // 轮询间隔 (3~300)
+    var useHTTPS: Bool = false     // 走 nginx HTTPS 反代时打开
 }
 
 enum ConfigStore {

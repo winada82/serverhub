@@ -19,6 +19,14 @@ struct SettingsView: View {
                     ))
                     .keyboardType(.numberPad)
                     SecureField("Token (可选)", text: binding(\.token))
+                    Toggle("使用 HTTPS", isOn: Binding(
+                        get: { store.config.useHTTPS },
+                        set: { newValue in
+                            var updated = store.config
+                            updated.useHTTPS = newValue
+                            store.updateConfig(updated)
+                        }
+                    ))
                 }
 
                 Section {
