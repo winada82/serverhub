@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // MARK: - 服务器配置
 
@@ -73,6 +74,86 @@ struct ExecResult: Codable {
     var stdout: String
     var stderr: String
     var code: Int32
+    var cwd: String?
+}
+
+// MARK: - AI 推理检测模型
+
+struct AIProcess: Codable, Identifiable {
+    var id: Int { pid }
+    var type: String        // llama.cpp / sd.cpp / strata / ollama / vllm
+    var pid: Int
+    var model: String       // 启动参数里解析出的模型路径
+    var cmd: String
+    var vramMB: Int         // 该进程占用的显存 (MB)
+}
+
+struct AIComputeEntry: Codable, Identifiable {
+    var id: Int { pid }
+    var pid: Int
+    var vramMB: Int
+    var type: String        // 已识别的类型, 空 = 未知进程
+}
+
+struct AIInfo: Codable {
+    var processes: [AIProcess]
+    var compute: [AIComputeEntry]
+}
+
+struct ContainerItem: Codable, Identifiable {
+    var id: String { name }
+    var name: String
+    var image: String
+    var status: String
+    var ports: String
+}
+
+// MARK: - qBittorrent 种子状态工具
+
+enum QBState {
+    static func isDownloading(_ s: String) -> Bool {
+        ["downloading", "forcedDL", "stalledDL", "metaDL", "queuedDL"].contains(s)
+    }
+
+    static func isSeeding(_ s: String) -> Bool {
+        ["uploading", "stalledUP", "forcedUP", "queuedUP"].contains(s) || s.hasPrefix("seed")
+    }
+
+    static func isError(_ s: String) -> Bool {
+        s.hasPrefix("error") || s == "missingFiles"
+    }
+
+    static func text(_ s: String) -> String {
+        switch s {
+        case "downloading":        return "下载中"
+        case "forcedDL":           return "强制下载"
+        case "stalledDL":          return "下载等待"
+        case "metaDL":             return "获取信息"
+        case "queuedDL":           return "排队下载"
+        case "uploading",
+             "seeduploading":      return "做种中"
+        case "stalledUP":          return "做种等待"
+        case "forcedUP":           return "强制做种"
+        case "queuedUP":           return "排队做种"
+        case "pausedDL":           return "暂停下载"
+        case "pausedUP":           return "暂停做种"
+        case "checkingDL",
+             "checkingUP":         return "校验中"
+        case "checkingResumeData": return "恢复校验"
+        case "moving":             return "移动中"
+        case "missingFiles":       return "文件缺失"
+        default:
+            if s.hasPrefix("error") { return "错误" }
+            return s
+        }
+    }
+
+    static func color(_ s: String) -> Color {
+        if isDownloading(s) { return .green }
+        if isSeeding(s) { return .blue }
+        if isError(s) { return .red }
+        return .secondary
+    }
 }
 
 // MARK: - 告警记录
@@ -146,21 +227,17 @@ enum QBConfigStore {
 }
 
 struct QBTransferInfo: Codable {
-    var dlInfoSpeed: Double?      // dlspeed
-    var upInfoSpeed: Double?      // upspeed
-    var dlInfoData: Int64?        // downloaded
-    var upInfoData: Int64?        // uploaded
-    var numDownloading: Int?
-    var numSeeding: Int?
+    var dlInfoSpeed: Double?      // dl_info_speed
+    var upInfoSpeed: Double?      // up_info_speed
+    var dlInfoData: Int64?        // dl_info_data
+    var upInfoData: Int64?        // up_info_data
     var savePath: String?
 
     enum CodingKeys: String, CodingKey {
-        case dlInfoSpeed = "dlspeed"
-        case upInfoSpeed = "upspeed"
-        case dlInfoData = "downloaded"
-        case upInfoData = "uploaded"
-        case numDownloading = "num_downloading"
-        case numSeeding = "num_seeding"
+        case dlInfoSpeed = "dl_info_speed"
+        case upInfoSpeed = "up_info_speed"
+        case dlInfoData = "dl_info_data"
+        case upInfoData = "up_info_data"
         case savePath = "save_path"
     }
 }

@@ -10,6 +10,7 @@ struct SSHView: View {
     var body: some View {
         VStack(spacing: 0) {
             transcript
+            cwdBar
             quickCommands
             inputBar
         }
@@ -65,6 +66,25 @@ struct SSHView: View {
                 }
             }
         }
+    }
+
+    private var cwdBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(ssh.cwd ?? "/root")
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("cd 命令跨条命令生效")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 
     private var quickCommands: some View {

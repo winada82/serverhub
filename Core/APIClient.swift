@@ -74,6 +74,29 @@ struct APIClient {
         return (result.ok, result.message, result.services)
     }
 
+    // MARK: AI 推理检测
+
+    func fetchAI(config: ServerConfig) async throws -> AIInfo {
+        let url = try makeURL(config: config, path: "/api/v1/ai")
+        let (data, response) = try await URLSession.shared.data(for: authedRequest(config: config, url: url))
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw APIError.http(http.statusCode)
+        }
+        return try JSONDecoder().decode(AIInfo.self, from: data)
+    }
+
+    // MARK: Docker 容器
+
+    func fetchContainers(config: ServerConfig) async throws -> [ContainerItem] {
+        let url = try makeURL(config: config, path: "/api/v1/containers")
+        let (data, response) = try await URLSession.shared.data(for: authedRequest(config: config, url: url))
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw APIError.http(http.statusCode)
+        }
+        struct Wrapper: Codable { var containers: [ContainerItem] }
+        return try JSONDecoder().decode(Wrapper.self, from: data).containers
+    }
+
     // MARK: 终端 (通过 Agent 执行命令)
 
     func exec(config: ServerConfig, command: String) async throws -> ExecResult {

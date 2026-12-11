@@ -281,6 +281,164 @@ def alert_watcher():
             pass
 
 
+# ---------------------------------------------------------------- 持久 bash 会话
+
+class BashSession:
+    """持久 bash 会话: cd / export 等命令在多条命令之间保持生效"""
+
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+        self.seq = 0
+        self._start()
+
+    def _start(self):
+        try:
+            self.proc = subprocess.Popen(
+                ["bash", "--norc"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                cwd="/root",
+            )
+        except Exception:
+            self.proc = None
+
+    def run(self, cmd, timeout=60):
+        with self.lock:
+            for attempt in range(2):
+                if self.proc is None or self.proc.poll() is not None:
+                    self._start()
+                    if self.proc is None:
+                        return {"stdout": "", "stderr": "bash session unavailable", "code": -1}
+                self.seq += 1
+                marker = "__SHUB_%d__" % self.seq
+                try:
+                    self.proc.stdin.write("%s; echo %s$?; pwd\n" % (cmd, marker))
+                    self.proc.stdin.flush()
+                    lines = []
+                    code = -1
+                    deadline = time.time() + timeout
+                    while time.time() < deadline:
+                        line = self.proc.stdout.readline()
+                        if not line:
+                            break
+                        line = line.rstrip("\n")
+                        if line.startswith(marker):
+                            suffix = line[len(marker):].strip()
+                            code = int(suffix) if suffix.lstrip("-").isdigit() else -1
+                            break
+                        lines.append(line)
+                    else:
+                        return {"stdout": "\n".join(lines), "stderr": "timeout (%ds)" % timeout, "code": -1}
+                    # marker 之后的一行是 pwd 输出 (当前工作目录)
+                    cwd = ""
+                    nxt = self.proc.stdout.readline()
+                    if nxt:
+                        cand = nxt.strip()
+                        if cand.startswith("/"):
+                            cwd = cand
+                    return {"stdout": "\n".join(lines), "stderr": "", "code": code, "cwd": cwd}
+                except Exception as e:
+                    if attempt == 0:
+                        self._start()
+                        continue
+                    return {"stdout": "", "stderr": str(e), "code": -1}
+
+
+BASH = BashSession()
+
+
+# ---------------------------------------------------------------- AI 推理检测
+
+AI_PATTERNS = {
+    "llama.cpp": ["llama-server", "llama-cli", "llama.cpp", "llama_run", "llama-"],
+    "sd.cpp": ["sd.cpp", "stable-diffusion.cpp", "sd-server"],
+    "strata": ["strata"],
+    "ollama": ["ollama"],
+    "vllm": ["vllm"],
+}
+
+
+def _extract_model(args):
+    import re
+    m = re.search(r"(?:--model(?:-file|-path)?[= ]|-m[ =])(\S+)", args)
+    if m:
+        return m.group(1).strip("\"'")
+    m = re.search(r"--hf[ =](\S+)", args)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def read_ai():
+    """检测 AI 推理进程 (llama.cpp / sd.cpp / strata / ollama / vllm) 及显存占用"""
+    procs = []
+    try:
+        ps = subprocess.check_output(["ps", "-eo", "pid,args"], text=True, timeout=8)
+    except Exception:
+        ps = ""
+    for line in ps.splitlines()[1:]:
+        parts = line.strip().split(None, 1)
+        if len(parts) < 2:
+            continue
+        pid_s, args = parts
+        low = args.lower()
+        if "grep" in low or "ps -eo" in low or "monitor_agent" in low:
+            continue
+        for typ, keys in AI_PATTERNS.items():
+            if any(k in low for k in keys):
+                procs.append({
+                    "type": typ,
+                    "pid": int(pid_s) if pid_s.isdigit() else 0,
+                    "model": _extract_model(args),
+                    "cmd": args[:160],
+                })
+                break
+    # 显存: 按 pid 统计 compute 进程占用
+    vram = {}
+    try:
+        q = subprocess.check_output(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            text=True, timeout=8)
+        for line in q.strip().splitlines():
+            cols = [x.strip() for x in line.split(",")]
+            if len(cols) >= 2 and cols[0].isdigit():
+                vram[int(cols[0])] = int(float(cols[1]))
+    except Exception:
+        pass
+    for p in procs:
+        p["vramMB"] = vram.get(p["pid"], 0)
+    compute = []
+    for pid_s, mb in vram.items():
+        typ = ""
+        for p in procs:
+            if p["pid"] == pid_s:
+                typ = p["type"]
+        compute.append({"pid": pid_s, "vramMB": mb, "type": typ})
+    return {"processes": procs, "compute": compute}
+
+
+def list_containers():
+    try:
+        out = subprocess.check_output(
+            ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"],
+            text=True, timeout=10)
+    except Exception:
+        return []
+    result = []
+    for line in out.strip().splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 3:
+            result.append({
+                "name": cols[0], "image": cols[1], "status": cols[2],
+                "ports": cols[3] if len(cols) > 3 else "",
+            })
+    return result
+
+
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -313,6 +471,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(build_metrics())
         elif path == "/api/v1/services":
             self._json({"services": list_services()})
+        elif path == "/api/v1/ai":
+            self._json(read_ai())
+        elif path == "/api/v1/containers":
+            self._json({"containers": list_containers()})
         else:
             self.send_error(404)
 
@@ -324,11 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_body()
         if path == "/api/v1/exec":
             cmd = str(body.get("command", ""))
-            try:
-                p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
-                self._json({"stdout": p.stdout, "stderr": p.stderr, "code": p.returncode})
-            except subprocess.TimeoutExpired:
-                self._json({"stdout": "", "stderr": "timeout (60s)", "code": -1})
+            self._json(BASH.run(cmd))
         elif path == "/api/v1/services/action":
             name = str(body.get("name", ""))
             action = str(body.get("action", ""))

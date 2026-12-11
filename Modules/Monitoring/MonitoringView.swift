@@ -278,8 +278,8 @@ struct MonitoringContent: View {
                 Spacer()
             }
             HStack(spacing: 24) {
-                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(transfer.numDownloading ?? 0) 个")
-                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(transfer.numSeeding ?? 0) 个")
+                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(qb.downloadingCount) 个")
+                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(qb.seedingCount) 个")
                 LabeledRow(icon: "exclamationmark.triangle", text: "错误 \(qb.errorCount) 个")
             }
             Spacer(minLength: 0)

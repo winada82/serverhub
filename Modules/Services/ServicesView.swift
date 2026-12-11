@@ -61,6 +61,41 @@ struct ServicesView: View {
             } footer: {
                 Text("服务列表在服务器 /opt/serverhub/services.json 中配置")
             }
+
+            Section {
+                ForEach(services.containers) { container in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(container.name)
+                                .font(.body)
+                            Spacer()
+                            Text(containerRunning(container.status) ? "运行中" : container.status)
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(containerRunning(container.status)
+                                                    ? Color.green.opacity(0.15)
+                                                    : Color.red.opacity(0.15))
+                                )
+                                .foregroundStyle(containerRunning(container.status) ? .green : .red)
+                        }
+                        Text(container.image)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if !container.ports.isEmpty {
+                            Text(container.ports)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            } header: {
+                Text("Docker 容器 (自动发现, 共 \(services.containers.count) 个)")
+            }
             if services.isLoading && services.services.isEmpty {
                 Section {
                     HStack {
@@ -97,6 +132,10 @@ struct ServicesView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func containerRunning(_ status: String) -> Bool {
+        status.lowercased().hasPrefix("up")
     }
 
     private func statusBadge(_ status: String) -> some View {

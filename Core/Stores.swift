@@ -15,10 +15,13 @@ final class SSHStore: ObservableObject {
 
     @Published var lines: [Line] = []
     @Published var isRunning = false
+    /// 持久 bash 会话的当前工作目录
+    @Published var cwd: String?
 
     var quickCommands: [String] {
-        ["uptime", "df -h", "free -h", "docker ps", "nvidia-smi",
-         "top -bn1 | head -15", "ip a", "last -n 5"]
+        ["cd /root", "pwd", "ls -la", "uptime", "df -h", "free -h",
+         "docker ps", "nvidia-smi", "top -bn1 | head -15", "ip a",
+         "cat /etc/os-release", "last -n 5"]
     }
 
     func run(config: ServerConfig, command: String) {
@@ -31,6 +34,9 @@ final class SSHStore: ObservableObject {
             guard let self else { return }
             do {
                 let result = try await APIClient().exec(config: config, command: trimmed)
+                if let cwd = result.cwd, !cwd.isEmpty {
+                    self.cwd = cwd
+                }
                 if !result.stdout.isEmpty {
                     self.lines.append(Line(text: result.stdout, isInput: false, isError: false))
                 }
@@ -55,6 +61,7 @@ final class SSHStore: ObservableObject {
 @MainActor
 final class ServicesStore: ObservableObject {
     @Published var services: [ServiceItem] = []
+    @Published var containers: [ContainerItem] = []
     @Published var lastError: String?
     @Published var message: String?
     @Published var isLoading = false
@@ -67,6 +74,7 @@ final class ServicesStore: ObservableObject {
             guard let self else { return }
             do {
                 self.services = try await APIClient().fetchServices(config: config)
+                self.containers = (try? await APIClient().fetchContainers(config: config)) ?? []
                 self.lastError = nil
             } catch {
                 self.lastError = error.localizedDescription
@@ -116,9 +124,17 @@ final class QBittorrentStore: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    /// 错误 / 文件缺失的种子数量
+    /// 下载中 / 做种中 / 错误种子数量
+    var downloadingCount: Int {
+        torrents.filter { QBState.isDownloading($0.state) }.count
+    }
+
+    var seedingCount: Int {
+        torrents.filter { QBState.isSeeding($0.state) }.count
+    }
+
     var errorCount: Int {
-        torrents.filter { $0.state.hasPrefix("error") || $0.state == "missingFiles" }.count
+        torrents.filter { QBState.isError($0.state) }.count
     }
 
     init() {
@@ -293,5 +309,28 @@ final class QBittorrentStore: ObservableObject {
         request.httpBody = body.data(using: .utf8)
         _ = try? await cookieSession.data(for: request)
         await refreshTorrentList()
+    }
+}
+
+// MARK: - AI 推理检测
+
+@MainActor
+final class AIStore: ObservableObject {
+    @Published var info: AIInfo?
+    @Published var lastError: String?
+    @Published var isLoading = false
+
+    func load(config: ServerConfig) {
+        isLoading = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                self.info = try await APIClient().fetchAI(config: config)
+                self.lastError = nil
+            } catch {
+                self.lastError = error.localizedDescription
+            }
+            self.isLoading = false
+        }
     }
 }

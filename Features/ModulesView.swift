@@ -30,6 +30,9 @@ struct ModulesView: View {
             Module(name: "qBittorrent", icon: "arrow.down.circle", tint: .blue,
                    description: "监控下载速度、任务进度 (支持配置网址端口)",
                    destination: AnyView(QBittorrentView())),
+            Module(name: "AI 推理", icon: "brain", tint: .purple,
+                   description: "自动发现 llama.cpp / sd.cpp / strata 等推理服务及显存载入模型",
+                   destination: AnyView(AIView())),
         ]
     }
 

@@ -7,7 +7,7 @@ struct QBittorrentView: View {
     @State private var search = ""
     @State private var filter = "全部"
 
-    private let filters = ["全部", "下载中", "做种", "暂停", "错误"]
+    private let filters = ["全部", "下载中", "做种", "暂停", "错误", "下载活跃", "上传活跃"]
 
     var body: some View {
         Group {
@@ -99,8 +99,8 @@ struct QBittorrentView: View {
                 Spacer()
             }
             HStack(spacing: 24) {
-                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(qb.transfer?.numDownloading ?? 0) 个")
-                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(qb.transfer?.numSeeding ?? 0) 个")
+                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(qb.downloadingCount) 个")
+                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(qb.seedingCount) 个")
                 LabeledRow(icon: "exclamationmark.triangle", text: "错误 \(qb.errorCount) 个")
             }
             if let savePath = qb.transfer?.savePath, !savePath.isEmpty {
@@ -166,11 +166,13 @@ struct QBittorrentView: View {
         qb.torrents.filter { torrent in
             let okFilter: Bool
             switch f {
-            case "下载中": okFilter = isDownloading(torrent.state)
-            case "做种":   okFilter = isSeeding(torrent.state)
-            case "暂停":   okFilter = torrent.state.hasPrefix("paused")
-            case "错误":   okFilter = torrent.state.hasPrefix("error") || torrent.state == "missingFiles"
-            default:       okFilter = true
+            case "下载中":   okFilter = QBState.isDownloading(torrent.state)
+            case "做种":     okFilter = QBState.isSeeding(torrent.state)
+            case "暂停":     okFilter = torrent.state.hasPrefix("paused")
+            case "错误":     okFilter = QBState.isError(torrent.state)
+            case "下载活跃": okFilter = torrent.dlSpeed > 0
+            case "上传活跃": okFilter = torrent.upSpeed > 0
+            default:         okFilter = true
             }
             let okSearch = search.isEmpty || torrent.name.localizedCaseInsensitiveContains(search)
             return okFilter && okSearch
@@ -213,12 +215,12 @@ struct QBittorrentView: View {
                     .font(.caption)
                     .lineLimit(1)
                 Spacer()
-                Text(stateText(torrent.state))
+                Text(QBState.text(torrent.state))
                     .font(.caption2)
-                    .foregroundStyle(stateColor(torrent.state))
+                    .foregroundStyle(QBState.color(torrent.state))
             }
             ProgressView(value: torrent.progress)
-                .tint(progressColor(torrent.state))
+                .tint(QBState.color(torrent.state))
             HStack {
                 Text(Fmt.bytes(torrent.size))
                     .font(.caption2)
@@ -265,53 +267,6 @@ struct QBittorrentView: View {
         }
     }
 
-    // MARK: 状态判断
-
-    private func isDownloading(_ s: String) -> Bool {
-        ["downloading", "forcedDL", "stalledDL", "metaDL", "queuedDL"].contains(s)
-    }
-
-    private func isSeeding(_ s: String) -> Bool {
-        ["uploading", "stalledUP", "forcedUP", "queuedUP"].contains(s) || s.hasPrefix("seed")
-    }
-
-    private func stateColor(_ s: String) -> Color {
-        if isDownloading(s) { return .green }
-        if isSeeding(s) { return .blue }
-        if s.hasPrefix("error") || s == "missingFiles" { return .red }
-        return .secondary
-    }
-
-    private func progressColor(_ s: String) -> Color {
-        if isDownloading(s) { return .green }
-        if isSeeding(s) { return .blue }
-        return .secondary
-    }
-
-    private func stateText(_ s: String) -> String {
-        switch s {
-        case "downloading":        return "下载中"
-        case "forcedDL":           return "强制下载"
-        case "stalledDL":          return "下载等待"
-        case "metaDL":             return "获取信息"
-        case "queuedDL":           return "排队下载"
-        case "uploading",
-             "seeduploading":      return "做种中"
-        case "stalledUP":          return "做种等待"
-        case "forcedUP":           return "强制做种"
-        case "queuedUP":           return "排队做种"
-        case "pausedDL":           return "暂停下载"
-        case "pausedUP":           return "暂停做种"
-        case "checkingDL":         return "校验中"
-        case "checkingUP":         return "校验中"
-        case "checkingResumeData": return "恢复校验"
-        case "moving":             return "移动中"
-        case "missingFiles":       return "文件缺失"
-        default:
-            if s.hasPrefix("error") { return "错误" }
-            return s
-        }
-    }
 }
 
 /// qBittorrent 连接设置
