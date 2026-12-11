@@ -1,0 +1,13 @@
+[Unit]
+Description=ServerHub Monitor Agent
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/serverhub/monitor_agent.py
+Restart=always
+RestartSec=5
+Environment=SERVERHUB_PORT=9800
+#Environment=SERVERHUB_TOKEN=你的令牌
+
+[Install]
+WantedBy=multi-user.target
