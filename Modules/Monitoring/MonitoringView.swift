@@ -1,44 +1,53 @@
 import SwiftUI
-import Charts
 
 /// 模块一: 服务器资源监控 (CPU / 内存 / 显卡 / 风扇 / 磁盘 / 网络)
+/// Tab 页入口 (自带 NavigationStack)
 struct MonitoringView: View {
     @EnvironmentObject var store: MetricsStore
 
     var body: some View {
         NavigationStack {
-            Group {
-                if store.config.host.isEmpty {
-                    ContentUnavailableView(
-                        "未配置服务器",
-                        systemImage: "server.rack",
-                        description: Text("前往「设置」填写服务器地址和端口")
-                    )
-                } else if let metrics = store.metrics {
-                    metricsContent(metrics)
-                        .refreshable { await store.refresh() }
-                } else if let error = store.lastError {
-                    ContentUnavailableView {
-                        Label("连接失败", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error)
-                    } actions: {
-                        Button("重试") { Task { await store.refresh() } }
+            MonitoringContent()
+                .navigationTitle("资源监控")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await store.refresh() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .disabled(store.isLoading)
                     }
-                } else {
-                    ProgressView("正在连接服务器…")
                 }
-            }
-            .navigationTitle("资源监控")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await store.refresh() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(store.isLoading)
+        }
+    }
+}
+
+/// 监控内容 (可被 Tab 页和模块页内嵌复用)
+struct MonitoringContent: View {
+    @EnvironmentObject var store: MetricsStore
+
+    var body: some View {
+        Group {
+            if store.config.host.isEmpty {
+                ContentUnavailableView(
+                    "未配置服务器",
+                    systemImage: "server.rack",
+                    description: Text("前往「设置」填写服务器地址和端口")
+                )
+            } else if let metrics = store.metrics {
+                metricsContent(metrics)
+                    .refreshable { await store.refresh() }
+            } else if let error = store.lastError {
+                ContentUnavailableView {
+                    Label("连接失败", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("重试") { Task { await store.refresh() } }
                 }
+            } else {
+                ProgressView("正在连接服务器…")
             }
         }
     }
@@ -49,6 +58,9 @@ struct MonitoringView: View {
     private func metricsContent(_ metrics: ServerMetrics) -> some View {
         ScrollView {
             LazyVStack(spacing: 14) {
+                if let alert = store.activeAlert {
+                    alertBanner(alert)
+                }
                 headerCard(metrics)
                 if let cpu = metrics.cpu { cpuCard(cpu) }
                 if let memory = metrics.memory { memoryCard(memory) }
@@ -56,13 +68,44 @@ struct MonitoringView: View {
                     gpuCard(metrics.gpus[index])
                 }
                 if !metrics.fans.isEmpty { fanCard(metrics.fans) }
-                if !metrics.disks.isEmpty { diskCard(metrics.disks) }
+                let disks = visibleDisks(metrics.disks)
+                if !disks.isEmpty { diskCard(disks) }
                 if let network = metrics.network { networkCard(network) }
             }
             .padding(.horizontal)
             .padding(.bottom)
         }
         .background(Color(.systemGroupedBackground))
+    }
+
+    /// 过滤掉 /snap 挂载点 (agent 端也已过滤, 双保险)
+    private func visibleDisks(_ disks: [DiskInfo]) -> [DiskInfo] {
+        disks.filter { !($0.mount ?? "").hasPrefix("/snap") }
+    }
+
+    private func alertBanner(_ alert: AlertRecord) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("告警")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white.opacity(0.8))
+                Text(alert.message)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+            }
+            Spacer()
+            Button {
+                store.dismissAlert()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.red.opacity(0.85)))
     }
 
     private func headerCard(_ metrics: ServerMetrics) -> some View {
@@ -94,6 +137,7 @@ struct MonitoringView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(format: "%.0f%%", cpu.usage))
                         .font(.system(size: 34, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.cyan)
                     Text("使用率")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -114,38 +158,32 @@ struct MonitoringView: View {
             }
             UsageBar(value: cpu.usage / 100)
             if !store.cpuHistory.isEmpty {
-                cpuChart
+                TrendChart(data: store.cpuHistory, color: .cyan)
             }
         }
-    }
-
-    private var cpuChart: some View {
-        Chart {
-            ForEach(Array(store.cpuHistory.enumerated()), id: \.offset) { item in
-                LineMark(x: .value("样本", item.offset),
-                         y: .value("CPU %", item.element))
-                    .interpolationMethod(.catmullRom)
-            }
-        }
-        .chartYScale(domain: 0...100)
-        .frame(height: 70)
     }
 
     private func memoryCard(_ memory: MemoryInfo) -> some View {
-        MetricCard(title: "内存", systemImage: "memorychip") {
-            let ratio = memory.total > 0 ? Double(memory.used) / Double(memory.total) : 0
+        let ratio = memory.total > 0 ? Double(memory.used) / Double(memory.total) : 0
+        return MetricCard(title: "内存", systemImage: "memorychip") {
             HStack {
                 Text("\(Fmt.bytes(memory.used)) / \(Fmt.bytes(memory.total))")
-                    .font(.subheadline)
+                    .font(.title3.bold())
+                    .monospacedDigit()
                 Spacer()
                 Text(String(format: "%.0f%%", ratio * 100))
-                    .font(.subheadline.bold())
+                    .font(.title3.bold())
+                    .foregroundStyle(UsageBar.color(for: ratio))
             }
-            UsageBar(value: ratio)
-            if let swapTotal = memory.swapTotal, swapTotal > 0, let swapUsed = memory.swapUsed {
+            if let swapTotal = memory.swapTotal, swapTotal > 0,
+               let swapUsed = memory.swapUsed {
                 Text("交换分区: \(Fmt.bytes(swapUsed)) / \(Fmt.bytes(swapTotal))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            UsageBar(value: ratio)
+            if !store.memHistory.isEmpty {
+                TrendChart(data: store.memHistory, color: .green)
             }
         }
     }
@@ -154,13 +192,14 @@ struct MonitoringView: View {
         MetricCard(title: gpu.name, systemImage: "display") {
             HStack(spacing: 24) {
                 statColumn(title: "利用率",
-                           value: gpu.utilization.map { String(format: "%.0f%%", $0) } ?? "—")
+                           value: String(format: "%.0f%%", gpu.utilization ?? 0))
                 if let temp = gpu.tempC {
                     statColumn(title: "温度", value: String(format: "%.0f°C", temp))
                 }
                 if let fan = gpu.fanPct {
                     statColumn(title: "风扇", value: String(format: "%.0f%%", fan))
                 }
+                Spacer()
             }
             if let memUsed = gpu.memUsed, let memTotal = gpu.memTotal, memTotal > 0 {
                 Text("显存 \(Fmt.bytes(memUsed)) / \(Fmt.bytes(memTotal))")

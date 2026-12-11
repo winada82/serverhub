@@ -32,14 +32,14 @@ struct UsageBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.secondary.opacity(0.2))
                 Capsule()
-                    .fill(color(for: value))
+                    .fill(Self.color(for: value))
                     .frame(width: geo.size.width * min(max(value, 0), 1))
             }
         }
         .frame(height: 8)
     }
 
-    private func color(for v: Double) -> Color {
+    static func color(for v: Double) -> Color {
         v < 0.6 ? .green : (v < 0.85 ? .orange : .red)
     }
 }

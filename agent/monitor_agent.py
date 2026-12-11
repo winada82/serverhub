@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ServerHub 监控 Agent —— 跑在你的服务器上, 给 iOS App 提供监控数据。
-
-用法:
-    pip install psutil
-    python3 monitor_agent.py
+ServerHub 监控 Agent —— 跑在你的服务器上, 给 iOS App 提供:
+  GET  /api/v1/metrics            监控数据
+  GET  /api/v1/services           服务列表 (systemd / docker)
+  POST /api/v1/exec               执行命令 {"command": "..."}
+  POST /api/v1/services/action    服务操作 {"name": "...", "action": "start|stop|restart"}
+内置告警监听线程: 按 /opt/serverhub/alerts.json 的阈值定期检查, 超限通过 Bark 推送。
 
 可选环境变量:
     SERVERHUB_TOKEN   访问令牌 (与 App 设置里填的一致, 留空则不校验)
     SERVERHUB_PORT    监听端口, 默认 9800
-
-可选依赖 (没有也不影响运行, 只是对应字段为空):
-    lm-sensors   风扇转速   (Debian/Ubuntu: apt install lm-sensors && sensors-detect)
-    nvidia-smi   NVIDIA 显卡 (装好显卡驱动就有)
+    SERVERHUB_BIND    监听地址, 默认 0.0.0.0 (生产建议 127.0.0.1, 由 nginx 反代)
 """
 import json
 import os
 import shutil
 import subprocess
+import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -30,12 +30,16 @@ except ImportError:
 TOKEN = os.environ.get("SERVERHUB_TOKEN", "")
 PORT = int(os.environ.get("SERVERHUB_PORT", "9800"))
 BIND = os.environ.get("SERVERHUB_BIND", "0.0.0.0")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SERVICES_FILE = os.path.join(BASE_DIR, "services.json")
+ALERTS_FILE = os.path.join(BASE_DIR, "alerts.json")
 
 _last_net = {"t": 0.0, "io": None}
 
 
+# ---------------------------------------------------------------- 采集
+
 def read_fans():
-    """通过 lm-sensors 读取风扇转速"""
     fans = []
     if not shutil.which("sensors"):
         return fans
@@ -65,7 +69,6 @@ def _to_float(text):
 
 
 def read_gpus():
-    """通过 nvidia-smi 读取 NVIDIA 显卡信息"""
     gpus = []
     if not shutil.which("nvidia-smi"):
         return gpus
@@ -136,6 +139,8 @@ def build_metrics():
     for part in psutil.disk_partitions():
         if not part.device.startswith("/dev/"):
             continue
+        if part.mountpoint.startswith("/snap"):
+            continue
         try:
             usage = psutil.disk_usage(part.mountpoint)
         except Exception:
@@ -171,21 +176,166 @@ def build_metrics():
     }
 
 
+# ---------------------------------------------------------------- 服务管理
+
+def list_services():
+    try:
+        with open(SERVICES_FILE, encoding="utf-8") as f:
+            items = json.load(f)
+    except Exception:
+        items = []
+    out = []
+    for it in items:
+        name = it.get("name", "")
+        typ = it.get("type", "systemd")
+        status = "unknown"
+        enabled = ""
+        try:
+            if typ == "docker":
+                status = subprocess.check_output(
+                    ["docker", "inspect", "-f", "{{.State.Status}}", name],
+                    text=True, timeout=8).strip()
+            else:
+                status = subprocess.check_output(
+                    ["systemctl", "is-active", name], text=True, timeout=8).strip()
+                try:
+                    enabled = subprocess.check_output(
+                        ["systemctl", "is-enabled", name], text=True, timeout=8).strip()
+                except Exception:
+                    enabled = ""
+        except subprocess.CalledProcessError as e:
+            status = (e.output or "").strip() or "unknown"
+        except Exception:
+            status = "unknown"
+        out.append({"name": name, "type": typ, "label": it.get("label", ""),
+                    "status": status, "enabled": enabled})
+    return out
+
+
+def run_service_action(name, action):
+    typ = "systemd"
+    try:
+        with open(SERVICES_FILE, encoding="utf-8") as f:
+            for it in json.load(f):
+                if it.get("name") == name:
+                    typ = it.get("type", "systemd")
+    except Exception:
+        pass
+    cmd = (["docker"] if typ == "docker" else ["systemctl"]) + [action, name]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=True)
+        return True, "ok"
+    except subprocess.CalledProcessError as e:
+        return False, (e.stderr or e.stdout or "").strip()
+    except Exception as e:
+        return False, str(e)
+
+
+# ---------------------------------------------------------------- 告警监听
+
+def send_bark(bark_url, title, body):
+    if not bark_url:
+        return
+    try:
+        req = urllib.request.Request(
+            bark_url,
+            data=json.dumps({"title": title, "body": body, "group": "serverhub"}).encode(),
+            headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=10)
+    except Exception:
+        pass
+
+
+def alert_watcher():
+    last_sent = {}
+    while True:
+        try:
+            with open(ALERTS_FILE, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except Exception:
+            cfg = {}
+        interval = float(cfg.get("interval", 30))
+        time.sleep(max(interval, 10))
+        try:
+            checks = []
+            cpu = psutil.cpu_percent(interval=1)
+            if cpu >= float(cfg.get("cpu", 90)):
+                checks.append(("cpu", "CPU 超阈值", "使用率 %.0f%% (阈值 %.0f%%)" % (cpu, float(cfg.get("cpu", 90)))))
+            mem = psutil.virtual_memory()
+            if mem.percent >= float(cfg.get("mem", 90)):
+                checks.append(("mem", "内存超阈值", "使用率 %.0f%% (阈值 %.0f%%)" % (mem.percent, float(cfg.get("mem", 90)))))
+            gpu_max = max([g["tempC"] for g in read_gpus() if g.get("tempC") is not None] or [None])
+            if gpu_max is not None and gpu_max >= float(cfg.get("gpuTemp", 85)):
+                checks.append(("gputemp", "显卡温度超阈值", "最高 %.0f°C (阈值 %.0f°C)" % (gpu_max, float(cfg.get("gpuTemp", 85)))))
+            usage = psutil.disk_usage("/")
+            disk_pct = usage.used / usage.total * 100
+            if disk_pct >= float(cfg.get("disk", 90)):
+                checks.append(("disk", "磁盘超阈值", "根分区 %.0f%% (阈值 %.0f%%)" % (disk_pct, float(cfg.get("disk", 90)))))
+
+            now = time.time()
+            for key, title, body in checks:
+                if now - last_sent.get(key, 0) > 1800:
+                    last_sent[key] = now
+                    send_bark(cfg.get("bark", ""), title, body + " @ " + os.uname().nodename)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- HTTP
+
 class Handler(BaseHTTPRequestHandler):
 
-    def do_GET(self):
-        if self.path.split("?")[0] != "/api/v1/metrics":
-            self.send_error(404)
-            return
-        if TOKEN and self.headers.get("Authorization") != "Bearer " + TOKEN:
-            self.send_error(401)
-            return
-        body = json.dumps(build_metrics()).encode("utf-8")
-        self.send_response(200)
+    def _auth(self):
+        return (not TOKEN) or self.headers.get("Authorization") == "Bearer " + TOKEN
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {}
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if not self._auth():
+            self._json({"error": "unauthorized"}, 401)
+            return
+        if path == "/api/v1/metrics":
+            self._json(build_metrics())
+        elif path == "/api/v1/services":
+            self._json({"services": list_services()})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if not self._auth():
+            self._json({"error": "unauthorized"}, 401)
+            return
+        body = self._read_body()
+        if path == "/api/v1/exec":
+            cmd = str(body.get("command", ""))
+            try:
+                p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+                self._json({"stdout": p.stdout, "stderr": p.stderr, "code": p.returncode})
+            except subprocess.TimeoutExpired:
+                self._json({"stdout": "", "stderr": "timeout (60s)", "code": -1})
+        elif path == "/api/v1/services/action":
+            name = str(body.get("name", ""))
+            action = str(body.get("action", ""))
+            ok, msg = run_service_action(name, action)
+            self._json({"ok": ok, "message": msg, "services": list_services()})
+        else:
+            self.send_error(404)
 
     def log_message(self, fmt, *args):
         pass
@@ -193,11 +343,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     server = ThreadingHTTPServer((BIND, PORT), Handler)
-    print("ServerHub Agent 已启动: http://0.0.0.0:%d/api/v1/metrics" % PORT)
-    if TOKEN:
-        print("Token 校验: 开启")
-    else:
-        print("Token 校验: 关闭 (建议设置 SERVERHUB_TOKEN)")
+    print("ServerHub Agent: http://%s:%d" % (BIND, PORT))
+    threading.Thread(target=alert_watcher, daemon=True).start()
+    print("Alert watcher started.")
     server.serve_forever()
 
 

@@ -1,58 +1,82 @@
 import SwiftUI
 
-/// 模块中心: 展示所有功能模块, 未上线的显示"敬请期待"
+/// 模块中心: 所有功能模块入口
 struct ModulesView: View {
+    @EnvironmentObject var store: MetricsStore
+
     private struct Module: Identifiable {
         let id = UUID()
         let name: String
         let icon: String
+        let tint: Color
         let description: String
-        let available: Bool
+        let destination: AnyView
     }
 
-    private let modules: [Module] = [
-        Module(name: "资源监控", icon: "cpu",
-               description: "CPU / 内存 / 显卡 / 风扇 / 磁盘 / 网络 实时状态",
-               available: true),
-        Module(name: "SSH 终端", icon: "terminal",
-               description: "在手机上直接执行命令、查看日志",
-               available: false),
-        Module(name: "服务管理", icon: "rectangle.stack.badge.play",
-               description: "Docker / systemd 服务的启停与重启",
-               available: false),
-        Module(name: "告警通知", icon: "bell.badge",
-               description: "CPU、内存、磁盘超限时推送通知到手机",
-               available: false),
-    ]
+    private var modules: [Module] {
+        [
+            Module(name: "资源监控", icon: "cpu", tint: .cyan,
+                   description: "CPU / 内存 / 显卡 / 磁盘 / 网络 实时状态",
+                   destination: AnyView(MonitoringInlineView())),
+            Module(name: "SSH 终端", icon: "terminal", tint: .green,
+                   description: "在手机上直接执行命令、查看输出",
+                   destination: AnyView(SSHView())),
+            Module(name: "服务管理", icon: "rectangle.stack.badge.play", tint: .orange,
+                   description: "Docker / systemd 服务的启动、停止、重启",
+                   destination: AnyView(ServicesView())),
+            Module(name: "告警通知", icon: "bell.badge", tint: .red,
+                   description: "CPU、内存、显卡、磁盘超限告警与推送",
+                   destination: AnyView(AlertsView())),
+            Module(name: "qBittorrent", icon: "arrow.down.circle", tint: .blue,
+                   description: "监控下载速度、任务进度 (支持配置网址端口)",
+                   destination: AnyView(QBittorrentView())),
+        ]
+    }
 
     var body: some View {
         NavigationStack {
             List(modules) { module in
-                HStack(spacing: 14) {
-                    Image(systemName: module.icon)
-                        .font(.title2)
-                        .foregroundStyle(module.available ? Color.accentColor : Color.secondary)
-                        .frame(width: 32)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(module.name)
-                            .font(.body)
-                        Text(module.description)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                NavigationLink {
+                    module.destination
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: module.icon)
+                            .font(.title2)
+                            .foregroundStyle(module.tint)
+                            .frame(width: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(module.name)
+                                .font(.body)
+                            Text(module.description)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    Spacer()
-                    if !module.available {
-                        Text("敬请期待")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color(.tertiarySystemFill)))
-                    }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
             }
             .navigationTitle("功能模块")
         }
+    }
+}
+
+/// 模块页里的"资源监控"内嵌版 (不再套一层 NavigationStack)
+struct MonitoringInlineView: View {
+    @EnvironmentObject var store: MetricsStore
+
+    var body: some View {
+        MonitoringContent()
+            .navigationTitle("资源监控")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await store.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(store.isLoading)
+                }
+            }
     }
 }

@@ -1,0 +1,11 @@
+[
+  {"name": "serverhub-agent", "type": "systemd", "label": "ServerHub Agent"},
+  {"name": "nginx", "type": "systemd", "label": "nginx 反代"},
+  {"name": "node_exporter", "type": "systemd", "label": "node_exporter"},
+  {"name": "docker", "type": "systemd", "label": "Docker"},
+  {"name": "open-webui", "type": "docker", "label": "Open WebUI"},
+  {"name": "mysql8.0", "type": "docker", "label": "MySQL 8"},
+  {"name": "portainer", "type": "docker", "label": "Portainer"},
+  {"name": "searxng", "type": "docker", "label": "SearXNG"},
+  {"name": "wordpress", "type": "docker", "label": "WordPress"}
+]
