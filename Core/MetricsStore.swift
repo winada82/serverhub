@@ -102,27 +102,43 @@ final class MetricsStore: ObservableObject {
 
     func refresh() async {
         guard !config.host.isEmpty else { return }
-        let cfg = config
         isLoading = true
         do {
-            let result = try await client.fetchMetrics(config: cfg)
-            metrics = result
+            let result = try await client.fetchMetrics(config: config)
+            applyMetrics(result)
             lastError = nil
-            lastUpdated = .now
-            if let usage = result.cpu?.usage {
-                cpuHistory.append(usage)
-                if cpuHistory.count > 120 { cpuHistory.removeFirst(cpuHistory.count - 120) }
+        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
+            // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
+            var app = appConfig
+            app.servers[app.activeIndex].useHTTPS = true
+            appConfig = app
+            ConfigStore.save(app)
+            do {
+                let result = try await client.fetchMetrics(config: config)
+                applyMetrics(result)
+                lastError = nil
+            } catch {
+                lastError = error.localizedDescription
             }
-            if let memory = result.memory, memory.total > 0 {
-                let pct = Double(memory.used) / Double(memory.total) * 100
-                memHistory.append(pct)
-                if memHistory.count > 120 { memHistory.removeFirst(memHistory.count - 120) }
-            }
-            evaluateAlerts(result)
         } catch {
             lastError = error.localizedDescription
         }
         isLoading = false
+    }
+
+    private func applyMetrics(_ result: ServerMetrics) {
+        metrics = result
+        lastUpdated = .now
+        if let usage = result.cpu?.usage {
+            cpuHistory.append(usage)
+            if cpuHistory.count > 120 { cpuHistory.removeFirst(cpuHistory.count - 120) }
+        }
+        if let memory = result.memory, memory.total > 0 {
+            let pct = Double(memory.used) / Double(memory.total) * 100
+            memHistory.append(pct)
+            if memHistory.count > 120 { memHistory.removeFirst(memHistory.count - 120) }
+        }
+        evaluateAlerts(result)
     }
 
     // MARK: 本地告警评估

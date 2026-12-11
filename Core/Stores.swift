@@ -180,7 +180,7 @@ final class QBittorrentStore: ObservableObject {
         return try await cookieSession.data(for: request)
     }
 
-    func refresh() async {
+    func refresh(autoRetryOnATS: Bool = true) async {
         guard let base = baseURL() else { return }
         isLoading = true
         do {
@@ -225,6 +225,15 @@ final class QBittorrentStore: ObservableObject {
             torrents = (try? JSONDecoder().decode([QBTorrent].self, from: torrentData)) ?? []
 
             lastError = nil
+        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, autoRetryOnATS, !config.useHTTPS {
+            // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
+            var updated = config
+            updated.useHTTPS = true
+            config = updated
+            QBConfigStore.save(updated)
+            isLoading = false
+            await refresh(autoRetryOnATS: false)
+            return
         } catch let urlError as URLError where urlError.code == .cancelled {
             // 任务取消, 静默忽略
         } catch is CancellationError {
