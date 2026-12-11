@@ -1,29 +1,18 @@
 import SwiftUI
 
-/// 模块: qBittorrent 监控 (支持配置网址和端口)
+/// 模块: qBittorrent 监控 (支持配置网址和端口, 任务列表带暂停/继续/删除操作)
 struct QBittorrentView: View {
-    @StateObject private var qb = QBittorrentStore()
+    @EnvironmentObject var qb: QBittorrentStore
     @State private var showSettings = false
+    @State private var search = ""
+    @State private var filter = "全部"
+
+    private let filters = ["全部", "下载中", "做种", "暂停", "错误"]
 
     var body: some View {
         Group {
             if qb.config.host.isEmpty {
-                VStack(spacing: 16) {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 52))
-                        .foregroundStyle(.secondary)
-                    Text("未配置 qBittorrent")
-                        .font(.headline)
-                    Text("填写 WebUI 的网址和端口后即可监控下载速度与任务列表")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button("去配置") { showSettings = true }
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(.systemGroupedBackground))
+                emptyState
             } else {
                 dashboard
             }
@@ -43,11 +32,27 @@ struct QBittorrentView: View {
             QBSettingsView(qb: qb)
         }
         .onAppear {
-            if !qb.config.host.isEmpty { qb.start() }
+            Task { await qb.refreshTorrentList() }
         }
-        .onDisappear {
-            qb.stop()
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 52))
+                .foregroundStyle(.secondary)
+            Text("未配置 qBittorrent")
+                .font(.headline)
+            Text("填写 WebUI 的网址和端口后即可监控下载速度与任务列表")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("去配置") { showSettings = true }
+                .buttonStyle(.borderedProminent)
         }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
     }
 
     private var dashboard: some View {
@@ -55,23 +60,19 @@ struct QBittorrentView: View {
             LazyVStack(spacing: 14) {
                 speedCard
                 if let error = qb.lastError {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(error)
-                            .font(.caption)
-                        Spacer()
-                    }
-                    .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemGroupedBackground)))
+                    errorCard(error)
                 }
+                filterBar
                 torrentList
             }
             .padding(.horizontal)
             .padding(.bottom)
         }
         .background(Color(.systemGroupedBackground))
-        .refreshable { await qb.refresh() }
+        .refreshable {
+            await qb.refresh()
+            await qb.refreshTorrentList()
+        }
     }
 
     private var speedCard: some View {
@@ -82,7 +83,7 @@ struct QBittorrentView: View {
                         .font(.title2.bold())
                         .monospacedDigit()
                         .foregroundStyle(.green)
-                    Text("下载中")
+                    Text("下载速度")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -91,19 +92,16 @@ struct QBittorrentView: View {
                         .font(.title2.bold())
                         .monospacedDigit()
                         .foregroundStyle(.blue)
-                    Text("上传中")
+                    Text("上传速度")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(qb.transfer?.numDownloading ?? 0) ↓ / \(qb.transfer?.numSeeding ?? 0) ↑")
-                        .font(.subheadline.bold())
-                        .monospacedDigit()
-                    Text("任务数")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            }
+            HStack(spacing: 24) {
+                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(qb.transfer?.numDownloading ?? 0) 个")
+                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(qb.transfer?.numSeeding ?? 0) 个")
+                LabeledRow(icon: "exclamationmark.triangle", text: "错误 \(qb.errorCount) 个")
             }
             if let savePath = qb.transfer?.savePath, !savePath.isEmpty {
                 Text("保存路径: \(savePath)")
@@ -113,54 +111,206 @@ struct QBittorrentView: View {
         }
     }
 
-    private var torrentList: some View {
-        MetricCard(title: "任务列表 (\(qb.torrents.count))", systemImage: "square.grid.2x2") {
-            if qb.torrents.isEmpty {
-                Text(qb.isLoading ? "加载中…" : "暂无任务")
-                    .font(.caption)
+    private func errorCard(_ error: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(error)
+                .font(.caption)
+            Spacer()
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemGroupedBackground)))
+    }
+
+    private var filterBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(qb.torrents.prefix(50)) { torrent in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(torrent.name)
+                TextField("搜索种子名称", text: $search)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(filters, id: \.self) { f in
+                        Button {
+                            filter = f
+                        } label: {
+                            Text("\(f) \(count(for: f))")
                                 .font(.caption)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(stateText(torrent.state))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule().fill(filter == f
+                                                    ? Color.accentColor.opacity(0.2)
+                                                    : Color(.tertiarySystemFill))
+                                )
                         }
-                        ProgressView(value: torrent.progress)
-                            .tint(.green)
-                        HStack {
-                            Text(Fmt.bytes(torrent.size))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if torrent.dlSpeed > 0 {
-                                Text("↓ " + Fmt.rate(torrent.dlSpeed))
-                                    .font(.caption2)
-                                    .foregroundStyle(.green)
-                            }
-                            if torrent.upSpeed > 0 {
-                                Text("↑ " + Fmt.rate(torrent.upSpeed))
-                                    .font(.caption2)
-                                    .foregroundStyle(.blue)
-                            }
-                        }
+                        .foregroundStyle(filter == f ? Color.accentColor : .primary)
                     }
-                    .padding(.vertical, 2)
                 }
             }
         }
     }
 
-    private func stateText(_ state: String) -> String {
-        if state.hasPrefix("downloading") || state == "stalledDL" { return "下载中" }
-        if state.hasPrefix("uploading") || state == "seeding" { return "做种中" }
-        if state == "pausedDL" || state == "pausedUP" { return "暂停" }
-        return state
+    private func count(for f: String) -> Int {
+        matches(filter: f).count
+    }
+
+    private func matches(filter f: String) -> [QBTorrent] {
+        qb.torrents.filter { torrent in
+            let okFilter: Bool
+            switch f {
+            case "下载中": okFilter = isDownloading(torrent.state)
+            case "做种":   okFilter = isSeeding(torrent.state)
+            case "暂停":   okFilter = torrent.state.hasPrefix("paused")
+            case "错误":   okFilter = torrent.state.hasPrefix("error") || torrent.state == "missingFiles"
+            default:       okFilter = true
+            }
+            let okSearch = search.isEmpty || torrent.name.localizedCaseInsensitiveContains(search)
+            return okFilter && okSearch
+        }
+    }
+
+    private var torrentList: some View {
+        let items = matches(filter: filter)
+        return MetricCard(
+            title: "任务列表 (共 \(qb.torrents.count) 个, 显示 \(items.count) 个)",
+            systemImage: "square.grid.2x2"
+        ) {
+            if qb.torrentsLoading && qb.torrents.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("加载中…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if items.isEmpty {
+                Text("无匹配任务")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(items) { torrent in
+                    torrentRow(torrent)
+                    Divider()
+                }
+                Text("长按任务可 暂停 / 继续 / 删除")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func torrentRow(_ torrent: QBTorrent) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(torrent.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+                Text(stateText(torrent.state))
+                    .font(.caption2)
+                    .foregroundStyle(stateColor(torrent.state))
+            }
+            ProgressView(value: torrent.progress)
+                .tint(progressColor(torrent.state))
+            HStack {
+                Text(Fmt.bytes(torrent.size))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if torrent.dlSpeed > 0 {
+                    Text("↓ " + Fmt.rate(torrent.dlSpeed))
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
+                if torrent.upSpeed > 0 {
+                    Text("↑ " + Fmt.rate(torrent.upSpeed))
+                        .font(.caption2)
+                        .foregroundStyle(.blue)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button {
+                let paused = torrent.state.hasPrefix("paused")
+                Task {
+                    await qb.torrentAction(paused ? "resume" : "pause", hashes: [torrent.hash])
+                }
+            } label: {
+                Label(torrent.state.hasPrefix("paused") ? "继续" : "暂停",
+                      systemImage: torrent.state.hasPrefix("paused") ? "play.fill" : "pause.fill")
+            }
+            Button {
+                Task {
+                    await qb.torrentAction("delete", hashes: [torrent.hash], deleteFiles: false)
+                }
+            } label: {
+                Label("删除 (保留文件)", systemImage: "trash")
+            }
+            Button(role: .destructive) {
+                Task {
+                    await qb.torrentAction("delete", hashes: [torrent.hash], deleteFiles: true)
+                }
+            } label: {
+                Label("删除 (含文件)", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: 状态判断
+
+    private func isDownloading(_ s: String) -> Bool {
+        ["downloading", "forcedDL", "stalledDL", "metaDL", "queuedDL"].contains(s)
+    }
+
+    private func isSeeding(_ s: String) -> Bool {
+        ["uploading", "stalledUP", "forcedUP", "queuedUP"].contains(s) || s.hasPrefix("seed")
+    }
+
+    private func stateColor(_ s: String) -> Color {
+        if isDownloading(s) { return .green }
+        if isSeeding(s) { return .blue }
+        if s.hasPrefix("error") || s == "missingFiles" { return .red }
+        return .secondary
+    }
+
+    private func progressColor(_ s: String) -> Color {
+        if isDownloading(s) { return .green }
+        if isSeeding(s) { return .blue }
+        return .secondary
+    }
+
+    private func stateText(_ s: String) -> String {
+        switch s {
+        case "downloading":        return "下载中"
+        case "forcedDL":           return "强制下载"
+        case "stalledDL":          return "下载等待"
+        case "metaDL":             return "获取信息"
+        case "queuedDL":           return "排队下载"
+        case "uploading",
+             "seeduploading":      return "做种中"
+        case "stalledUP":          return "做种等待"
+        case "forcedUP":           return "强制做种"
+        case "queuedUP":           return "排队做种"
+        case "pausedDL":           return "暂停下载"
+        case "pausedUP":           return "暂停做种"
+        case "checkingDL":         return "校验中"
+        case "checkingUP":         return "校验中"
+        case "checkingResumeData": return "恢复校验"
+        case "moving":             return "移动中"
+        case "missingFiles":       return "文件缺失"
+        default:
+            if s.hasPrefix("error") { return "错误" }
+            return s
+        }
     }
 }
 

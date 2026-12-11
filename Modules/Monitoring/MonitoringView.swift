@@ -26,6 +26,7 @@ struct MonitoringView: View {
 /// 监控内容 (可被 Tab 页和模块页内嵌复用)
 struct MonitoringContent: View {
     @EnvironmentObject var store: MetricsStore
+    @EnvironmentObject var qb: QBittorrentStore
 
     var body: some View {
         Group {
@@ -71,6 +72,9 @@ struct MonitoringContent: View {
                 let disks = visibleDisks(metrics.disks)
                 if !disks.isEmpty { diskCard(disks) }
                 if let network = metrics.network { networkCard(network) }
+                if qb.isLoggedIn, let transfer = qb.transfer {
+                    qbSummaryCard(transfer)
+                }
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -261,6 +265,22 @@ struct MonitoringContent: View {
             HStack(spacing: 32) {
                 statColumn(title: "下载", value: Fmt.rate(network.rxBytesPerSec))
                 statColumn(title: "上传", value: Fmt.rate(network.txBytesPerSec))
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func qbSummaryCard(_ transfer: QBTransferInfo) -> some View {
+        MetricCard(title: "qBittorrent", systemImage: "arrow.down.circle") {
+            HStack(spacing: 32) {
+                statColumn(title: "下载速度", value: Fmt.rate(transfer.dlInfoSpeed))
+                statColumn(title: "上传速度", value: Fmt.rate(transfer.upInfoSpeed))
+                Spacer()
+            }
+            HStack(spacing: 24) {
+                LabeledRow(icon: "square.and.arrow.down", text: "下载 \(transfer.numDownloading ?? 0) 个")
+                LabeledRow(icon: "square.and.arrow.up", text: "做种 \(transfer.numSeeding ?? 0) 个")
+                LabeledRow(icon: "exclamationmark.triangle", text: "错误 \(qb.errorCount) 个")
             }
             Spacer(minLength: 0)
         }

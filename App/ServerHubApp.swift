@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct ServerHubApp: App {
     @StateObject private var store = MetricsStore()
+    @StateObject private var qb = QBittorrentStore()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(qb)
         }
     }
 }

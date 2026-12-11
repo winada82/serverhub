@@ -103,6 +103,7 @@ final class QBittorrentStore: ObservableObject {
     @Published var lastError: String?
     @Published var isLoggedIn = false
     @Published var isLoading = false
+    @Published var torrentsLoading = false
 
     /// qBittorrent 会话 cookie (动态名称如 QBT_SID_8085, 手动解析并附加到后续请求)
     private var cookieHeader: String?
@@ -115,8 +116,14 @@ final class QBittorrentStore: ObservableObject {
         return URLSession(configuration: config)
     }()
 
+    /// 错误 / 文件缺失的种子数量
+    var errorCount: Int {
+        torrents.filter { $0.state.hasPrefix("error") || $0.state == "missingFiles" }.count
+    }
+
     init() {
         config = QBConfigStore.load()
+        if !config.host.isEmpty { start() }
     }
 
     func updateConfig(_ newConfig: QBConfig) {
@@ -129,13 +136,17 @@ final class QBittorrentStore: ObservableObject {
         start()
     }
 
+    /// 每 5 秒拉一次传输状态, 每 15 秒拉一次任务列表 (700+ 种子时列表较重)
     func start() {
         pollTask?.cancel()
         guard !config.host.isEmpty else { return }
         pollTask = Task { [weak self] in
             guard let self else { return }
+            var tick = 0
             while !Task.isCancelled {
+                tick += 1
                 await self.refresh()
+                if tick % 3 == 0 { await self.refreshTorrentList() }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -180,39 +191,14 @@ final class QBittorrentStore: ObservableObject {
         return try await cookieSession.data(for: request)
     }
 
-    func refresh(autoRetryOnATS: Bool = true) async {
+    /// 登录 + 传输状态 (轻量, 轮询用)
+    func refresh() async {
         guard let base = baseURL() else { return }
         isLoading = true
         do {
-            // 登录: qBittorrent 成功返回 200/204, 失败返回 403, 会话 cookie 在 Set-Cookie 头里
             if !isLoggedIn {
-                var loginRequest = URLRequest(url: base.appendingPathComponent("/api/v2/auth/login"))
-                loginRequest.httpMethod = "POST"
-                loginRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-                let user = config.username.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                let pass = config.password.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                loginRequest.httpBody = "username=\(user)&password=\(pass)".data(using: .utf8)
-                let (_, response) = try await cookieSession.data(for: loginRequest)
-                guard let http = response as? HTTPURLResponse else {
-                    throw NSError(domain: "QB", code: -1, userInfo: [NSLocalizedDescriptionKey: "登录失败: 服务器无响应"])
-                }
-                switch http.statusCode {
-                case 200, 204:
-                    guard let setCookie = http.value(forHTTPHeaderField: "Set-Cookie"),
-                          let pair = setCookie.split(separator: ";").first.map(String.init)?
-                            .trimmingCharacters(in: .whitespaces),
-                          pair.contains("=") else {
-                        throw NSError(domain: "QB", code: -2, userInfo: [NSLocalizedDescriptionKey: "登录成功但未收到会话 Cookie"])
-                    }
-                    cookieHeader = pair
-                    isLoggedIn = true
-                case 403:
-                    throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "用户名或密码错误 (403)"])
-                default:
-                    throw NSError(domain: "QB", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "登录失败 HTTP \(http.statusCode)"])
-                }
+                try await login(base: base)
             }
-
             let (transferData, transferResponse) = try await getWithCookie(base.appendingPathComponent("/api/v2/transfer/info"))
             if let http = transferResponse as? HTTPURLResponse, http.statusCode == 403 {
                 isLoggedIn = false
@@ -220,19 +206,15 @@ final class QBittorrentStore: ObservableObject {
                 throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "会话已过期, 稍后自动重连"])
             }
             transfer = try JSONDecoder().decode(QBTransferInfo.self, from: transferData)
-
-            let (torrentData, _) = try await getWithCookie(base.appendingPathComponent("/api/v2/torrents/info"))
-            torrents = (try? JSONDecoder().decode([QBTorrent].self, from: torrentData)) ?? []
-
             lastError = nil
-        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, autoRetryOnATS, !config.useHTTPS {
+        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
             // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
             var updated = config
             updated.useHTTPS = true
             config = updated
             QBConfigStore.save(updated)
             isLoading = false
-            await refresh(autoRetryOnATS: false)
+            await refresh()
             return
         } catch let urlError as URLError where urlError.code == .cancelled {
             // 任务取消, 静默忽略
@@ -245,5 +227,70 @@ final class QBittorrentStore: ObservableObject {
             cookieHeader = nil
         }
         isLoading = false
+    }
+
+    private func login(base: URL) async throws {
+        var loginRequest = URLRequest(url: base.appendingPathComponent("/api/v2/auth/login"))
+        loginRequest.httpMethod = "POST"
+        loginRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let user = config.username.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let pass = config.password.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        loginRequest.httpBody = "username=\(user)&password=\(pass)".data(using: .utf8)
+        let (_, response) = try await cookieSession.data(for: loginRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "QB", code: -1, userInfo: [NSLocalizedDescriptionKey: "登录失败: 服务器无响应"])
+        }
+        switch http.statusCode {
+        case 200, 204:
+            guard let setCookie = http.value(forHTTPHeaderField: "Set-Cookie"),
+                  let pair = setCookie.split(separator: ";").first.map(String.init)?
+                    .trimmingCharacters(in: .whitespaces),
+                  pair.contains("=") else {
+                throw NSError(domain: "QB", code: -2, userInfo: [NSLocalizedDescriptionKey: "登录成功但未收到会话 Cookie"])
+            }
+            cookieHeader = pair
+            isLoggedIn = true
+        case 403:
+            throw NSError(domain: "QB", code: 403, userInfo: [NSLocalizedDescriptionKey: "用户名或密码错误 (403)"])
+        default:
+            throw NSError(domain: "QB", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "登录失败 HTTP \(http.statusCode)"])
+        }
+    }
+
+    /// 任务列表 (较重, 打开模块页时和每 15 秒刷新)
+    func refreshTorrentList() async {
+        guard let base = baseURL() else { return }
+        if !isLoggedIn {
+            do { try await login(base: base) } catch { return }
+        }
+        torrentsLoading = true
+        do {
+            let (torrentData, _) = try await getWithCookie(base.appendingPathComponent("/api/v2/torrents/info"))
+            torrents = (try? JSONDecoder().decode([QBTorrent].self, from: torrentData)) ?? []
+        } catch {
+            // 静默: 列表失败不影响传输状态
+        }
+        torrentsLoading = false
+    }
+
+    /// 种子基本操作: pause / resume / delete (对应 qBittorrent WebUI)
+    func torrentAction(_ action: String, hashes: [String], deleteFiles: Bool = false) async {
+        guard let base = baseURL(), !hashes.isEmpty else { return }
+        var request = URLRequest(url: base.appendingPathComponent("/api/v2/torrents/\(action)"))
+        request.httpMethod = "POST"
+        if let cookieHeader {
+            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var body = ""
+        for h in hashes {
+            body += "hashes=\(h)&"
+        }
+        if action == "delete" {
+            body += "deleteFiles=\(deleteFiles ? "true" : "false")"
+        }
+        request.httpBody = body.data(using: .utf8)
+        _ = try? await cookieSession.data(for: request)
+        await refreshTorrentList()
     }
 }
