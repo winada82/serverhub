@@ -107,21 +107,24 @@ final class MetricsStore: ObservableObject {
             let result = try await client.fetchMetrics(config: config)
             applyMetrics(result)
             lastError = nil
-        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
-            // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
-            var app = appConfig
-            app.servers[app.activeIndex].useHTTPS = true
-            appConfig = app
-            ConfigStore.save(app)
-            do {
-                let result = try await client.fetchMetrics(config: config)
-                applyMetrics(result)
-                lastError = nil
-            } catch {
+        } catch {
+            let code = (error as? URLError)?.code
+            if code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
+                // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
+                var app = appConfig
+                app.servers[app.activeIndex].useHTTPS = true
+                appConfig = app
+                ConfigStore.save(app)
+                do {
+                    let result = try await client.fetchMetrics(config: config)
+                    applyMetrics(result)
+                    lastError = nil
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            } else {
                 lastError = error.localizedDescription
             }
-        } catch {
-            lastError = error.localizedDescription
         }
         isLoading = false
     }

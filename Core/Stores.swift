@@ -207,24 +207,25 @@ final class QBittorrentStore: ObservableObject {
             }
             transfer = try JSONDecoder().decode(QBTransferInfo.self, from: transferData)
             lastError = nil
-        } catch let urlError as URLError where urlError.code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
-            // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
-            var updated = config
-            updated.useHTTPS = true
-            config = updated
-            QBConfigStore.save(updated)
-            isLoading = false
-            await refresh()
-            return
-        } catch let urlError as URLError where urlError.code == .cancelled {
-            // 任务取消, 静默忽略
-        } catch is CancellationError {
-            // 任务取消, 静默忽略
         } catch {
-            let where_ = baseURL().map { "\($0.scheme ?? "?")://\($0.host ?? "?"):\($0.port ?? 0)" } ?? "未配置"
-            lastError = "\(error.localizedDescription)\n请求地址: \(where_)"
-            isLoggedIn = false
-            cookieHeader = nil
+            let code = (error as? URLError)?.code
+            if code == .cancelled || error is CancellationError {
+                // 任务取消, 静默忽略
+            } else if code == .appTransportSecurityRequiresSecureConnection, !config.useHTTPS {
+                // ATS 拦截了明文 http (部分签名工具会丢失 ATS 白名单), 自动升级为 https 重试一次
+                var updated = config
+                updated.useHTTPS = true
+                config = updated
+                QBConfigStore.save(updated)
+                isLoading = false
+                await refresh()
+                return
+            } else {
+                let where_ = baseURL().map { "\($0.scheme ?? "?")://\($0.host ?? "?"):\($0.port ?? 0)" } ?? "未配置"
+                lastError = "\(error.localizedDescription)\n请求地址: \(where_)"
+                isLoggedIn = false
+                cookieHeader = nil
+            }
         }
         isLoading = false
     }
