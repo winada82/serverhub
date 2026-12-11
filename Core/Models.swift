@@ -4,10 +4,10 @@ import SwiftUI
 // MARK: - 服务器配置
 
 struct ServerConfig: Codable, Equatable {
-    var name: String = "fuxina"
-    var host: String = "fuxina.com"     // IP 或域名
+    var name: String = "服务器 1"
+    var host: String = ""               // IP 或域名 (不预置, 首次使用在设置里填写)
     var port: Int = 9800
-    var token: String = "yanxin"        // 与 Agent 端 SERVERHUB_TOKEN 一致
+    var token: String = ""              // 与 Agent 端 SERVERHUB_TOKEN 一致
     var pollingSeconds: Int = 10        // 轮询间隔 (3~300)
     var useHTTPS: Bool = true           // 走 nginx HTTPS 反代时打开
     // 告警阈值 (0 = 不启用)
@@ -29,7 +29,7 @@ enum ConfigStore {
     private static let appKey = "serverhub.appConfig"
     private static let legacyKey = "serverhub.serverConfig"
     private static let versionKey = "serverhub.configVersion"
-    private static let currentVersion = 2
+    private static let currentVersion = 3
 
     static func load() -> AppConfig {
         // 版本不符 (升级预置配置) 时重置为内置默认值
@@ -194,17 +194,17 @@ enum AlertStore {
 // MARK: - qBittorrent 配置
 
 struct QBConfig: Codable, Equatable {
-    var host: String = "nasss.cn"
+    var host: String = ""
     var port: Int = 8085
     var useHTTPS: Bool = true
-    var username: String = "admin"
-    var password: String = "yanxin"
+    var username: String = ""
+    var password: String = ""
 }
 
 enum QBConfigStore {
     private static let key = "serverhub.qbConfig"
     private static let versionKey = "serverhub.qbConfigVersion"
-    private static let currentVersion = 2
+    private static let currentVersion = 3
 
     static func load() -> QBConfig {
         // 版本不符 (升级预置配置) 时重置为内置默认值
