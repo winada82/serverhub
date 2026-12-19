@@ -3,14 +3,38 @@ import Combine
 
 // MARK: - SSH 终端 (通过 Agent 执行命令)
 
+struct SSHSnippet: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var command: String
+    var group: String = "自定义"
+    var isBuiltin = false
+}
+
 @MainActor
 final class SSHStore: ObservableObject {
+
+    enum LineKind: Equatable {
+        case input
+        case output
+        case stderr
+        case meta
+        case system
+    }
 
     struct Line: Identifiable, Equatable {
         let id = UUID()
         let text: String
-        let isInput: Bool
-        let isError: Bool
+        let kind: LineKind
+        let durationMs: Int?
+        let exitCode: Int?
+
+        init(text: String, kind: LineKind, durationMs: Int? = nil, exitCode: Int? = nil) {
+            self.text = text
+            self.kind = kind
+            self.durationMs = durationMs
+            self.exitCode = exitCode
+        }
     }
 
     @Published var lines: [Line] = []
@@ -18,44 +42,240 @@ final class SSHStore: ObservableObject {
     /// 持久 bash 会话的当前工作目录
     @Published var cwd: String?
 
-    var quickCommands: [String] {
-        ["cd /root", "pwd", "ls -la", "uptime", "df -h", "free -h",
-         "docker ps", "nvidia-smi", "top -bn1 | head -15", "ip a",
-         "cat /etc/os-release", "last -n 5"]
+    @Published private(set) var history: [String] = []
+    @Published var customSnippets: [SSHSnippet] = []
+    @Published var fontSize: CGFloat
+
+    private let defaults = UserDefaults.standard
+
+    private static let historyKey = "serverhub.ssh.history.v2"
+    private static let snippetsKey = "serverhub.ssh.snippets.v2"
+    private static let fontKey = "serverhub.ssh.fontSize"
+
+    static let builtinSnippets: [SSHSnippet] = [
+        SSHSnippet(name: "系统信息", command: "cat /etc/os-release && uname -a", group: "系统", isBuiltin: true),
+        SSHSnippet(name: "运行时间", command: "uptime", group: "系统", isBuiltin: true),
+        SSHSnippet(name: "登录记录", command: "last -n 8", group: "系统", isBuiltin: true),
+        SSHSnippet(name: "进程 CPU", command: "ps aux --sort=-%cpu | head -15", group: "进程", isBuiltin: true),
+        SSHSnippet(name: "进程内存", command: "ps aux --sort=-%mem | head -15", group: "进程", isBuiltin: true),
+        SSHSnippet(name: "Top 快照", command: "top -bn1 | head -20", group: "进程", isBuiltin: true),
+        SSHSnippet(name: "Docker 容器", command: "docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'", group: "Docker", isBuiltin: true),
+        SSHSnippet(name: "Docker 资源", command: "docker stats --no-stream", group: "Docker", isBuiltin: true),
+        SSHSnippet(name: "Docker 日志", command: "docker logs --tail 80 <容器名>", group: "Docker", isBuiltin: true),
+        SSHSnippet(name: "GPU 状态", command: "nvidia-smi", group: "GPU", isBuiltin: true),
+        SSHSnippet(name: "显存/进程", command: "nvidia-smi --query-compute-apps=pid,used_memory --format=csv", group: "GPU", isBuiltin: true),
+        SSHSnippet(name: "磁盘容量", command: "df -h -x tmpfs -x devtmpfs -x overlay", group: "存储", isBuiltin: true),
+        SSHSnippet(name: "内存", command: "free -h", group: "存储", isBuiltin: true),
+        SSHSnippet(name: "IO 状态", command: "iostat -xz 1 3", group: "存储", isBuiltin: true),
+        SSHSnippet(name: "网卡地址", command: "ip -brief addr", group: "网络", isBuiltin: true),
+        SSHSnippet(name: "监听端口", command: "ss -tulpen | head -40", group: "网络", isBuiltin: true),
+        SSHSnippet(name: "系统日志", command: "journalctl -n 100 --no-pager", group: "日志", isBuiltin: true),
+        SSHSnippet(name: "错误日志", command: "journalctl -p err -S '24 hours ago' --no-pager | tail -80", group: "日志", isBuiltin: true),
+        SSHSnippet(name: "风扇转速", command: "ipmitool sdr type Fan", group: "硬件", isBuiltin: true),
+        SSHSnippet(name: "传感器", command: "ipmitool sdr type Temperature", group: "硬件", isBuiltin: true),
+        SSHSnippet(name: "硬盘健康", command: "smartctl -a /dev/sda", group: "硬件", isBuiltin: true),
+        SSHSnippet(name: "NVMe 健康", command: "smartctl -a /dev/nvme0", group: "硬件", isBuiltin: true)
+    ]
+
+    private static let completionWords = [
+        "cd", "cat", "chmod", "chown", "df", "docker", "du", "free", "grep",
+        "head", "hostnamectl", "iostat", "ip", "ipmitool", "journalctl",
+        "kill", "last", "less", "llama-swap", "ls", "lsblk", "mkdir",
+        "mount", "mv", "nvidia-smi", "ps", "pwd", "rm", "rsync", "scptest",
+        "sed", "service", "shutdown", "smartctl", "sort", "ss", "strata",
+        "systemctl", "tail", "tar", "top", "uname", "uptime", "wc", "wget",
+        "which", "xargs", "yes", "zip"
+    ]
+
+    init() {
+        if let data = defaults.data(forKey: Self.historyKey),
+           let saved = try? JSONDecoder().decode([String].self, from: data) {
+            history = saved
+        }
+        if let data = defaults.data(forKey: Self.snippetsKey),
+           let saved = try? JSONDecoder().decode([SSHSnippet].self, from: data) {
+            customSnippets = saved.filter { !$0.isBuiltin }
+        }
+        let savedFont = defaults.object(forKey: Self.fontKey) as? Double ?? 12.5
+        fontSize = CGFloat(savedFont)
+    }
+
+    var snippets: [SSHSnippet] {
+        Self.builtinSnippets + customSnippets
+    }
+
+    var groupedSnippets: [(group: String, items: [SSHSnippet])] {
+        let groups = ["系统", "进程", "Docker", "GPU", "存储", "网络", "日志", "硬件", "自定义"]
+        var result: [(String, [SSHSnippet])] = []
+        for group in groups {
+            let items = snippets.filter { $0.group == group }
+            if !items.isEmpty { result.append((group, items)) }
+        }
+        let others = snippets.filter { s in !groups.contains(s.group) }
+        if !others.isEmpty { result.append(("其他", others)) }
+        return result
     }
 
     func run(config: ServerConfig, command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isRunning else { return }
+        guard !trimmed.isEmpty, !isRunning, !config.host.isEmpty else { return }
+
+        recordHistory(trimmed)
         isRunning = true
-        lines.append(Line(text: "$ \(trimmed)", isInput: true, isError: false))
+        let started = Date()
+        lines.append(Line(text: trimmed, kind: .input))
 
         Task { [weak self] in
             guard let self else { return }
             do {
                 let result = try await APIClient().exec(config: config, command: trimmed)
+                let duration = Int(Date().timeIntervalSince(started) * 1000)
+                let code = Int(result.code)
+
                 if let cwd = result.cwd, !cwd.isEmpty {
                     self.cwd = cwd
                 }
                 if !result.stdout.isEmpty {
-                    self.lines.append(Line(text: result.stdout, isInput: false, isError: false))
+                    self.lines.append(Line(text: result.stdout, kind: .output,
+                                           durationMs: duration, exitCode: code))
                 }
                 if !result.stderr.isEmpty {
-                    self.lines.append(Line(text: result.stderr, isInput: false, isError: true))
+                    self.lines.append(Line(text: result.stderr, kind: .stderr,
+                                           durationMs: duration, exitCode: code))
                 }
                 if result.stdout.isEmpty && result.stderr.isEmpty {
-                    self.lines.append(Line(text: "(无输出, 退出码 \(result.code))", isInput: false, isError: false))
+                    self.lines.append(Line(text: "命令执行完成", kind: .system,
+                                           durationMs: duration, exitCode: code))
+                } else {
+                    self.lines.append(Line(text: "", kind: .meta,
+                                           durationMs: duration, exitCode: code))
                 }
             } catch {
-                self.lines.append(Line(text: "错误: \(error.localizedDescription)", isInput: false, isError: true))
+                self.lines.append(Line(text: "连接或执行失败: \(error.localizedDescription)",
+                                       kind: .stderr))
             }
             self.isRunning = false
         }
     }
 
-    func clear() { lines = [] }
-}
+    func clear() {
+        lines = []
+    }
 
+    // MARK: 命令历史
+
+    private func recordHistory(_ command: String) {
+        history.removeAll { $0 == command }
+        history.append(command)
+        if history.count > 200 { history.removeFirst(history.count - 200) }
+        saveHistory()
+    }
+
+    func removeHistory(at offsets: IndexSet) {
+        history.remove(atOffsets: offsets)
+        saveHistory()
+    }
+
+    func removeHistory(command: String) {
+        history.removeAll { $0 == command }
+        saveHistory()
+    }
+
+    func clearHistory() {
+        history = []
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    // MARK: 命令片段
+
+    func addSnippet(name: String, command: String, group: String) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCommand = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanCommand.isEmpty else { return }
+        let cleanGroup = group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "自定义"
+            : group.trimmingCharacters(in: .whitespacesAndNewlines)
+        customSnippets.append(SSHSnippet(name: cleanName, command: cleanCommand, group: cleanGroup))
+        saveSnippets()
+    }
+
+    func updateSnippet(_ snippet: SSHSnippet) {
+        var updated = snippet
+        updated.isBuiltin = false
+        if let idx = customSnippets.firstIndex(where: { $0.id == snippet.id }) {
+            customSnippets[idx] = updated
+        } else {
+            customSnippets.append(updated)
+        }
+        saveSnippets()
+    }
+
+    func removeSnippet(id: UUID) {
+        customSnippets.removeAll { $0.id == id }
+        saveSnippets()
+    }
+
+    private func saveSnippets() {
+        if let data = try? JSONEncoder().encode(customSnippets) {
+            defaults.set(data, forKey: Self.snippetsKey)
+        }
+    }
+
+    // MARK: 终端辅助
+
+    func completeCommand(_ input: String) -> String? {
+        let parts = input.components(separatedBy: " ")
+        guard let token = parts.last, !token.isEmpty else { return nil }
+        let lowered = token.lowercased()
+        let matches = Self.completionWords.filter {
+            $0.lowercased().hasPrefix(lowered) && $0.lowercased() != lowered
+        }
+        guard let match = matches.sorted(by: { $0.count < $1.count }).first else { return nil }
+        return (parts.dropLast() + [match]).joined(separator: " ") + " "
+    }
+
+    func changeFontSize(_ delta: CGFloat) {
+        fontSize = min(max(fontSize + delta, 10), 22)
+        defaults.set(Double(fontSize), forKey: Self.fontKey)
+    }
+
+    func resetFontSize() {
+        fontSize = 12.5
+        defaults.set(12.5, forKey: Self.fontKey)
+    }
+
+    func transcript() -> String {
+        lines.map { line in
+            switch line.kind {
+            case .input:
+                return "$ " + line.text
+            case .output, .stderr, .system:
+                return line.text
+            case .meta:
+                return metaText(for: line)
+            }
+        }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
+    }
+
+    func metaText(for line: Line) -> String {
+        var parts: [String] = []
+        if let code = line.exitCode {
+            parts.append(code == 0 ? "退出码 0" : "退出码 \(code)")
+        }
+        if let ms = line.durationMs {
+            parts.append("\(ms) ms")
+        }
+        return parts.isEmpty ? "执行完成" : parts.joined(separator: " · ")
+    }
+}
 // MARK: - 服务管理
 
 @MainActor

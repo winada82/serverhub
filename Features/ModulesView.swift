@@ -19,7 +19,7 @@ struct ModulesView: View {
                    description: "CPU / 内存 / 显卡 / 磁盘 / 网络 实时状态",
                    destination: AnyView(MonitoringInlineView())),
             Module(name: "SSH 终端", icon: "terminal", tint: .green,
-                   description: "在手机上直接执行命令、查看输出",
+                   description: "持久 Bash 会话 · 命令历史 · 常用片段 · 终端快捷键",
                    destination: AnyView(SSHView())),
             Module(name: "服务管理", icon: "rectangle.stack.badge.play", tint: .orange,
                    description: "Docker / systemd 服务的启动、停止、重启",
