@@ -1,55 +1,185 @@
 import Foundation
 import SwiftUI
 
-// MARK: - 服务器配置
+// MARK: - 服务器配置 (Termius 风格主机档案)
 
-struct ServerConfig: Codable, Equatable {
+enum HostColor: Int, Codable, CaseIterable, Identifiable {
+    case blue = 0
+    case green
+    case orange
+    case purple
+    case red
+    case cyan
+    case pink
+    case yellow
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .blue: return "蓝色"
+        case .green: return "绿色"
+        case .orange: return "橙色"
+        case .purple: return "紫色"
+        case .red: return "红色"
+        case .cyan: return "青色"
+        case .pink: return "粉色"
+        case .yellow: return "黄色"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .blue: return .blue
+        case .green: return .green
+        case .orange: return .orange
+        case .purple: return .purple
+        case .red: return .red
+        case .cyan: return .cyan
+        case .pink: return .pink
+        case .yellow: return .yellow
+        }
+    }
+}
+
+struct ServerConfig: Codable, Equatable, Identifiable {
+    var id = UUID()
     var name: String = "服务器 1"
     var host: String = ""               // IP 或域名 (不预置, 首次使用在设置里填写)
     var port: Int = 9800
     var token: String = ""              // 与 Agent 端 SERVERHUB_TOKEN 一致
     var pollingSeconds: Int = 10        // 轮询间隔 (3~300)
     var useHTTPS: Bool = true           // 走 nginx HTTPS 反代时打开
+
+    // Termius 风格主机属性
+    var group: String = "未分组"
+    var color: HostColor = .blue
+    var favorite = false
+    var note: String = ""
+    var lastConnected: Date?
+
     // 告警阈值 (0 = 不启用)
     var alertCPU: Int = 0          // CPU 使用率 %
     var alertMem: Int = 0          // 内存使用率 %
     var alertGPUTemp: Int = 0      // 显卡温度 °C
     var alertDisk: Int = 0         // 磁盘使用率 %
     var barkURL: String = ""       // Bark 推送地址 (可选)
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, token, pollingSeconds, useHTTPS
+        case group, color, favorite, note, lastConnected
+        case alertCPU, alertMem, alertGPUTemp, alertDisk, barkURL
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "服务器 1"
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 9800
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        pollingSeconds = try c.decodeIfPresent(Int.self, forKey: .pollingSeconds) ?? 10
+        useHTTPS = try c.decodeIfPresent(Bool.self, forKey: .useHTTPS) ?? true
+        group = try c.decodeIfPresent(String.self, forKey: .group) ?? "未分组"
+        color = try c.decodeIfPresent(HostColor.self, forKey: .color) ?? .blue
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
+        alertCPU = try c.decodeIfPresent(Int.self, forKey: .alertCPU) ?? 0
+        alertMem = try c.decodeIfPresent(Int.self, forKey: .alertMem) ?? 0
+        alertGPUTemp = try c.decodeIfPresent(Int.self, forKey: .alertGPUTemp) ?? 0
+        alertDisk = try c.decodeIfPresent(Int.self, forKey: .alertDisk) ?? 0
+        barkURL = try c.decodeIfPresent(String.self, forKey: .barkURL) ?? ""
+    }
+
+    var displayName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? host : name
+    }
+
+    var addressText: String {
+        guard !host.isEmpty else { return "未配置地址" }
+        return "\(useHTTPS ? "https" : "http")://\(host):\(port)"
+    }
 }
 
 // MARK: - 多服务器配置
 
 struct AppConfig: Codable {
     var servers: [ServerConfig]
+    var activeID: UUID?
     var activeIndex: Int
+
+    init(servers: [ServerConfig] = [ServerConfig()], activeID: UUID? = nil, activeIndex: Int = 0) {
+        self.servers = servers
+        self.activeID = activeID
+        self.activeIndex = activeIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case servers, activeID, activeIndex
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        servers = try c.decode([ServerConfig].self, forKey: .servers)
+        activeID = try c.decodeIfPresent(UUID.self, forKey: .activeID)
+        activeIndex = try c.decodeIfPresent(Int.self, forKey: .activeIndex) ?? 0
+    }
+
+    func normalized() -> AppConfig {
+        var result = self
+        if result.servers.isEmpty {
+            result.servers = [ServerConfig()]
+        }
+        if let id = result.activeID,
+           let idx = result.servers.firstIndex(where: { $0.id == id }) {
+            result.activeIndex = idx
+        } else {
+            let idx = min(max(result.activeIndex, 0), result.servers.count - 1)
+            result.activeIndex = idx
+            result.activeID = result.servers[idx].id
+        }
+        return result
+    }
 }
 
 enum ConfigStore {
     private static let appKey = "serverhub.appConfig"
     private static let legacyKey = "serverhub.serverConfig"
     private static let versionKey = "serverhub.configVersion"
-    private static let currentVersion = 3
+    private static let currentVersion = 4
 
     static func load() -> AppConfig {
-        // 版本不符 (升级预置配置) 时重置为内置默认值
-        if UserDefaults.standard.integer(forKey: versionKey) != currentVersion {
-            UserDefaults.standard.set(currentVersion, forKey: versionKey)
-            let fresh = AppConfig(servers: [ServerConfig()], activeIndex: 0)
+        let defaults = UserDefaults.standard
+        let savedVersion = defaults.integer(forKey: versionKey)
+
+        // v4 起使用稳定 UUID + activeID; 旧版本数据可以直接解码迁移, 不再清空用户配置
+        if let data = defaults.data(forKey: appKey),
+           var decoded = try? JSONDecoder().decode(AppConfig.self, from: data),
+           !decoded.servers.isEmpty {
+            let normalized = decoded.normalized()
+            if savedVersion != currentVersion {
+                defaults.set(currentVersion, forKey: versionKey)
+                save(normalized)
+            }
+            return normalized
+        }
+
+        // 迁移旧的单服务器配置
+        if let data = defaults.data(forKey: legacyKey),
+           let old = try? JSONDecoder().decode(ServerConfig.self, from: data) {
+            let fresh = AppConfig(servers: [old], activeID: old.id, activeIndex: 0)
+            defaults.set(currentVersion, forKey: versionKey)
             save(fresh)
             return fresh
         }
-        if let data = UserDefaults.standard.data(forKey: appKey),
-           let cfg = try? JSONDecoder().decode(AppConfig.self, from: data),
-           !cfg.servers.isEmpty {
-            return cfg
-        }
-        // 迁移旧的单服务器配置
-        if let data = UserDefaults.standard.data(forKey: legacyKey),
-           let old = try? JSONDecoder().decode(ServerConfig.self, from: data) {
-            return AppConfig(servers: [old], activeIndex: 0)
-        }
-        return AppConfig(servers: [ServerConfig()], activeIndex: 0)
+
+        let fresh = AppConfig(servers: [ServerConfig()], activeID: nil, activeIndex: 0)
+        defaults.set(currentVersion, forKey: versionKey)
+        save(fresh)
+        return fresh
     }
 
     static func save(_ config: AppConfig) {
@@ -58,7 +188,6 @@ enum ConfigStore {
         }
     }
 }
-
 // MARK: - 服务管理模型
 
 struct ServiceItem: Codable, Identifiable {
@@ -68,6 +197,13 @@ struct ServiceItem: Codable, Identifiable {
     var label: String
     var status: String      // active / running / inactive / exited ...
     var enabled: String
+}
+
+struct PingResult: Codable {
+    var ok: Bool
+    var hostname: String?
+    var time: Double?
+    var version: String?
 }
 
 struct ExecResult: Codable {

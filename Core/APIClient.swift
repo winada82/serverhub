@@ -36,6 +36,17 @@ struct APIClient {
         return request
     }
 
+    // MARK: 连接测试
+
+    func ping(config: ServerConfig) async throws -> PingResult {
+        let url = try makeURL(config: config, path: "/api/v1/ping")
+        let (data, response) = try await URLSession.shared.data(for: authedRequest(config: config, url: url))
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw APIError.http(http.statusCode)
+        }
+        return try JSONDecoder().decode(PingResult.self, from: data)
+    }
+
     // MARK: 监控数据
 
     func fetchMetrics(config: ServerConfig) async throws -> ServerMetrics {

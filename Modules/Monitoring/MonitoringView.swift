@@ -4,13 +4,21 @@ import SwiftUI
 /// Tab 页入口 (自带 NavigationStack)
 struct MonitoringView: View {
     @EnvironmentObject var store: MetricsStore
+    @State private var showHostSwitcher = false
 
     var body: some View {
         NavigationStack {
             MonitoringContent()
                 .navigationTitle("资源监控")
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            showHostSwitcher = true
+                        } label: {
+                            Image(systemName: "server.rack")
+                        }
+                        .accessibilityLabel("切换服务器")
+
                         Button {
                             Task { await store.refresh() }
                         } label: {
@@ -18,6 +26,10 @@ struct MonitoringView: View {
                         }
                         .disabled(store.isLoading)
                     }
+                }
+                .sheet(isPresented: $showHostSwitcher) {
+                    HostManagerView(quickSwitch: true)
+                        .environmentObject(store)
                 }
         }
     }

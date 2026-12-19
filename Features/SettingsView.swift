@@ -3,91 +3,50 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var store: MetricsStore
     @State private var testMessage: String?
+    @State private var testing = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("服务器") {
-                    if store.appConfig.servers.count > 1 {
-                        Picker("当前服务器", selection: Binding(
-                            get: { store.appConfig.activeIndex },
-                            set: { store.selectServer($0) }
-                        )) {
-                            ForEach(store.appConfig.servers.indices, id: \.self) { index in
-                                Text(store.appConfig.servers[index].name).tag(index)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
-
-                    TextField("名称", text: binding(\.name))
-                    TextField("地址 (IP 或域名)", text: binding(\.host))
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("端口", text: Binding(
-                        get: { String(store.config.port) },
-                        set: { store.updateConfig(withPort: Int($0) ?? store.config.port) }
-                    ))
-                    .keyboardType(.numberPad)
-                    SecureField("Token (可选)", text: binding(\.token))
-                    Toggle("使用 HTTPS", isOn: Binding(
-                        get: { store.config.useHTTPS },
-                        set: { newValue in
-                            var updated = store.config
-                            updated.useHTTPS = newValue
-                            store.updateConfig(updated)
-                        }
-                    ))
-
-                    if store.appConfig.servers.count > 1 {
-                        Button(role: .destructive) {
-                            store.removeServer(at: store.appConfig.activeIndex)
-                        } label: {
-                            Label("删除当前服务器", systemImage: "trash")
+                    NavigationLink {
+                        HostManagerView()
+                    } label: {
+                        HStack {
+                            Label("服务器管理", systemImage: "server.rack")
+                            Spacer()
+                            Text("\(store.appConfig.servers.count) 台")
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
                         }
                     }
+
+                    currentServerRow
                 }
 
                 Section {
                     Button {
-                        store.addServer()
-                    } label: {
-                        Label("添加服务器", systemImage: "plus.circle.fill")
-                    }
-                } footer: {
-                    Text("支持多台服务器, 各模块操作当前选中的服务器")
-                }
-
-                Section {
-                    Stepper(value: Binding(
-                        get: { store.config.pollingSeconds },
-                        set: { store.updateConfig(withPolling: $0) }
-                    ), in: 3...300) {
-                        HStack {
-                            Text("轮询间隔")
-                            Spacer()
-                            Text("\(store.config.pollingSeconds) 秒")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } footer: {
-                    Text("App 每隔此时间向服务器拉取一次监控数据")
-                }
-
-                Section {
-                    Button("测试连接") {
                         Task {
-                            await store.refresh()
-                            testMessage = store.lastError ?? "连接成功 ✅"
+                            testing = true
+                            testMessage = await store.ping(store.config)
+                            testing = false
+                        }
+                    } label: {
+                        HStack {
+                            Label("测试当前服务器", systemImage: "dot.radiowaves.right")
+                            Spacer()
+                            if testing { ProgressView().controlSize(.small) }
                         }
                     }
+                    .disabled(testing || store.config.host.isEmpty)
                 } footer: {
-                    Text("地址填运行监控 Agent 的那台机器, 默认端口 9800")
+                    Text("每台服务器的地址、Token、轮询间隔和告警阈值都在「服务器管理」里单独配置。")
                 }
 
                 Section("关于") {
-                    LabeledContent("版本", value: "1.1.0")
+                    LabeledContent("版本", value: "1.2.0")
                     SignatureRemainingRow()
                 }
             }
@@ -103,15 +62,58 @@ struct SettingsView: View {
         }
     }
 
-    private func binding(_ keyPath: WritableKeyPath<ServerConfig, String>) -> Binding<String> {
-        Binding(
-            get: { store.config[keyPath: keyPath] },
-            set: { newValue in
-                var updated = store.config
-                updated[keyPath: keyPath] = newValue
-                store.updateConfig(updated)
+    private var currentServerRow: some View {
+        let server = store.config
+        let status = store.status(for: server.id)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(server.color.color)
+                    .frame(width: 10, height: 10)
+                Text(server.displayName)
+                    .font(.body.weight(.medium))
+                Spacer()
+                statusBadge(status)
             }
-        )
+
+            Text(server.addressText)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            if !server.group.isEmpty {
+                Text("分组: \(server.group)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func statusBadge(_ status: MetricsStore.HostStatus) -> some View {
+        let text: String
+        let color: Color
+        switch status.state {
+        case .online:
+            text = "在线"
+            color = .green
+        case .checking:
+            text = "检测中"
+            color = .blue
+        case .offline:
+            text = "离线"
+            color = .orange
+        case .unknown:
+            text = "未检测"
+            color = .secondary
+        }
+
+        return Text(text)
+            .font(.caption2.bold())
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(color.opacity(0.14)))
+            .foregroundStyle(color)
     }
 }
 

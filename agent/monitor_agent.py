@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import threading
@@ -951,7 +952,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth():
             self._json({"error": "unauthorized"}, 401)
             return
-        if path == "/api/v1/metrics":
+        if path == "/api/v1/ping":
+            self._json({"ok": True, "hostname": socket.gethostname(),
+                        "time": time.time(), "version": "1.2"})
+        elif path == "/api/v1/metrics":
             self._json(build_metrics())
         elif path == "/api/v1/services":
             self._json({"services": list_services()})
