@@ -436,7 +436,7 @@ struct HostEditorView: View {
                         .autocorrectionDisabled()
                 }
 
-                Section("SSH 直连") {
+                Section {
                     TextField("SSH 地址 (留空使用上方地址)", text: $draft.sshHost)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -477,6 +477,8 @@ struct HostEditorView: View {
                             .font(.caption)
                             .foregroundStyle(sshTestMessage.contains("成功") ? .green : .orange)
                     }
+                } header: {
+                    Text("SSH 直连")
                 } footer: {
                     Text("SSH 模块会直连这里配置的地址、端口和凭据，不再通过 Agent 的 9800 端口执行命令。")
                 }
