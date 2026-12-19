@@ -4,8 +4,13 @@ import UIKit
 /// 模块: SSH 终端 (通过 Agent 在服务器上执行命令)
 /// 参考 Termius: 持久会话状态、命令历史、自定义命令片段、键盘快捷栏、输出复制/分享、字号调节
 struct SSHView: View {
-    @EnvironmentObject var store: MetricsStore
+    /// 独立 SSH 主机 (来自 SSH 模块自己的主机列表, 与监控服务器无关)
+    let host: SSHHostConfig
     @StateObject private var ssh = SSHStore()
+
+    init(host: SSHHostConfig) {
+        self.host = host
+    }
 
     @State private var input = ""
     @FocusState private var inputFocused: Bool
@@ -111,16 +116,17 @@ struct SSHView: View {
             }
         }
         .animation(.spring(duration: 0.28), value: toastMessage)
+        .onAppear {
+            SSHHostStore.shared.touch(host.id)
+        }
         .background(Color(.systemGroupedBackground))
     }
 
     // MARK: 会话状态栏
 
     private var connectionHeader: some View {
-        let configured = !store.config.sshHostOrDefault.isEmpty
-        let address = store.config.sshHostOrDefault.isEmpty
-            ? "请先在「设置 → 服务器管理」中填写 SSH 地址"
-            : store.config.sshAddressText
+        let configured = !host.trimmedHost.isEmpty
+        let address = configured ? host.addressText : "未配置地址"
 
         return HStack(spacing: 10) {
             Circle()
@@ -128,7 +134,7 @@ struct SSHView: View {
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(configured ? "SSH 直连终端" : "未配置服务器")
+                Text(configured ? "SSH 直连终端" : "地址未配置")
                     .font(.caption.bold())
                     .foregroundStyle(configured ? Color.primary : Color.orange)
                 Text(address)
@@ -426,7 +432,7 @@ struct SSHView: View {
         input = ""
         historyDraft = ""
         historyIndex = nil
-        ssh.run(config: store.config, command: trimmed)
+        ssh.run(host: host, command: trimmed)
     }
 
     private func tabPressed() {

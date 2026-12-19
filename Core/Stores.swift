@@ -119,9 +119,9 @@ final class SSHStore: ObservableObject {
         return result
     }
 
-    func run(config: ServerConfig, command: String) {
+    func run(host: SSHHostConfig, command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isRunning, !config.sshHostOrDefault.isEmpty else { return }
+        guard !trimmed.isEmpty, !isRunning, !host.trimmedHost.isEmpty else { return }
 
         recordHistory(trimmed)
         isRunning = true
@@ -131,7 +131,7 @@ final class SSHStore: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let client = try self.ensureSSHClient(for: config)
+                let client = try self.ensureSSHClient(for: host)
                 try await client.connect()
                 let result = try await client.exec(command: trimmed, cwd: self.cwd)
                 let duration = Int(Date().timeIntervalSince(started) * 1000)
@@ -166,14 +166,14 @@ final class SSHStore: ObservableObject {
         }
     }
 
-    private func ensureSSHClient(for config: ServerConfig) throws -> DirectSSHClient {
+    private func ensureSSHClient(for host: SSHHostConfig) throws -> DirectSSHClient {
         let key = [
-            config.id.uuidString,
-            config.sshHostOrDefault,
-            String(config.sshPort),
-            config.sshUsername,
-            config.sshPassword,
-            config.sshPrivateKey
+            host.id.uuidString,
+            host.trimmedHost,
+            String(host.port),
+            host.username,
+            host.password,
+            host.privateKey
         ].joined(separator: "|")
 
         if let sshClient, key == sshConnectionKey {
@@ -182,10 +182,10 @@ final class SSHStore: ObservableObject {
 
         sshClient?.close()
         let info = SSHConnectionInfo(
-            host: config.sshHostOrDefault,
-            port: config.sshPort,
-            username: config.sshUsername,
-            password: config.sshPassword
+            host: host.trimmedHost,
+            port: host.port,
+            username: host.username,
+            password: host.password
         )
         let client = DirectSSHClient(info: info)
         sshClient = client
@@ -599,5 +599,173 @@ final class AIStore: ObservableObject {
             }
             self.isLoading = false
         }
+    }
+}
+
+// MARK: - SSH 主机列表 (与监控服务器完全独立)
+
+enum SSHHostStatus: Equatable {
+    case unknown, checking, online, failed
+}
+
+@MainActor
+final class SSHHostStore: ObservableObject {
+    static let shared = SSHHostStore()
+
+    @Published var hosts: [SSHHostConfig] = []
+    @Published var statusByID: [UUID: SSHHostStatus] = [:]
+
+    private static let hostsKey = "serverhub.sshHosts.v1"
+    private static let migratedKey = "serverhub.sshHosts.migrated.v1"
+    private static let appConfigKey = "serverhub.appConfig"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.hostsKey),
+           let decoded = try? JSONDecoder().decode([SSHHostConfig].self, from: data) {
+            hosts = decoded
+        } else {
+            migrateFromServerConfigs()
+        }
+    }
+
+    /// 首次使用时: 把监控服务器里已配置的 SSH 信息导入为主机档案 (只迁移一次)
+    private func migrateFromServerConfigs() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.migratedKey) else { return }
+        defaults.set(true, forKey: Self.migratedKey)
+        guard let data = defaults.data(forKey: Self.appConfigKey),
+              let cfg = try? JSONDecoder().decode(AppConfig.self, from: data) else { return }
+
+        var migrated: [SSHHostConfig] = []
+        for server in cfg.servers {
+            let target = server.sshHostOrDefault.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty else { continue }
+            var h = SSHHostConfig()
+            h.name = server.displayName
+            h.host = target
+            h.port = server.sshPort
+            h.username = server.sshUsername
+            h.password = server.sshPassword
+            h.privateKey = server.sshPrivateKey
+            h.color = server.color
+            h.favorite = server.favorite
+            h.note = server.note
+            migrated.append(h)
+        }
+        if !migrated.isEmpty {
+            hosts = migrated
+            save()
+        }
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(hosts) {
+            UserDefaults.standard.set(data, forKey: Self.hostsKey)
+        }
+    }
+
+    func upsert(_ host: SSHHostConfig) {
+        if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
+            hosts[idx] = host
+        } else {
+            hosts.append(host)
+        }
+        save()
+    }
+
+    func remove(id: UUID) {
+        hosts.removeAll { $0.id == id }
+        statusByID[id] = nil
+        save()
+    }
+
+    @discardableResult
+    func duplicate(_ host: SSHHostConfig) -> SSHHostConfig {
+        var copy = host
+        copy.id = UUID()
+        copy.name = host.displayName + " 副本"
+        copy.favorite = false
+        hosts.append(copy)
+        save()
+        return copy
+    }
+
+    func toggleFavorite(id: UUID) {
+        guard let idx = hosts.firstIndex(where: { $0.id == id }) else { return }
+        hosts[idx].favorite.toggle()
+        save()
+    }
+
+    func touch(_ id: UUID) {
+        guard let idx = hosts.firstIndex(where: { $0.id == id }) else { return }
+        hosts[idx].lastConnected = Date()
+        save()
+    }
+
+    // MARK: 连接测试
+
+    @discardableResult
+    func test(_ host: SSHHostConfig) async -> Bool {
+        let target = host.trimmedHost
+        guard !target.isEmpty else { return false }
+        statusByID[host.id] = .checking
+
+        let info = SSHConnectionInfo(
+            host: target,
+            port: host.port,
+            username: host.username,
+            password: host.password
+        )
+        let client = DirectSSHClient(info: info)
+        do {
+            try await client.connect()
+            let result = try await client.exec(command: "echo __SERVERHUB_SSH_OK__ && hostname", cwd: nil)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            client.close()
+            let ok = result.stdout.contains("__SERVERHUB_SSH_OK__")
+            statusByID[host.id] = ok ? .online : .failed
+            if ok { touch(host.id) }
+            return ok
+        } catch {
+            client.close()
+            statusByID[host.id] = .failed
+            return false
+        }
+    }
+
+    func testAll() {
+        Task { [weak self] in
+            guard let self else { return }
+            for host in self.hosts {
+                _ = await self.test(host)
+            }
+        }
+    }
+
+    // MARK: 导入 / 导出
+
+    func exportJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(hosts) else { return "[]" }
+        return String(data: data, encoding: .utf8) ?? "[]"
+    }
+
+    @discardableResult
+    func importJSON(_ text: String) -> Int {
+        guard let data = text.data(using: .utf8),
+              var imported = try? JSONDecoder().decode([SSHHostConfig].self, from: data),
+              !imported.isEmpty else { return 0 }
+        for host in imported {
+            var item = host
+            item.id = UUID()
+            if hosts.contains(where: { $0.host == item.host && $0.port == item.port && $0.username == item.username }) {
+                item.name = item.name.isEmpty ? item.host : item.displayName + " 副本"
+            }
+            hosts.append(item)
+        }
+        save()
+        return imported.count
     }
 }

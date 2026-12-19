@@ -370,18 +370,14 @@ struct HostEditorView: View {
     let existing: ServerConfig?
     @State private var draft: ServerConfig
     @State private var portText: String
-    @State private var sshPortText: String
     @State private var testing = false
     @State private var testMessage: String?
-    @State private var testingSSH = false
-    @State private var sshTestMessage: String?
     @State private var showDeleteConfirm = false
 
     init(existing: ServerConfig?) {
         self.existing = existing
         _draft = State(initialValue: existing ?? ServerConfig())
         _portText = State(initialValue: String(existing?.port ?? 9800))
-        _sshPortText = State(initialValue: String(existing?.sshPort ?? 22))
     }
 
     private var isValid: Bool {
@@ -437,50 +433,11 @@ struct HostEditorView: View {
                 }
 
                 Section {
-                    TextField("SSH 地址 (留空使用上方地址)", text: $draft.sshHost)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("SSH 端口", text: $sshPortText)
-                        .keyboardType(.numberPad)
-                        .onChange(of: sshPortText) {
-                            let parsed = Int(sshPortText)
-                            draft.sshPort = parsed.map { max(1, min($0, 65_535)) } ?? draft.sshPort
-                        }
-                    TextField("SSH 用户名", text: $draft.sshUsername)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("SSH 密码", text: $draft.sshPassword)
-                    TextField("SSH 私钥 (PEM / OpenSSH, 可选)", text: $draft.sshPrivateKey, axis: .vertical)
-                        .font(.system(.footnote, design: .monospaced))
-                        .lineLimit(2...8)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    Button {
-                        Task {
-                            testingSSH = true
-                            sshTestMessage = await store.pingSSH(draft)
-                            testingSSH = false
-                        }
-                    } label: {
-                        HStack {
-                            Label("测试 SSH 连接", systemImage: "terminal")
-                            Spacer()
-                            if testingSSH { ProgressView().controlSize(.small) }
-                        }
-                    }
-                    .disabled(testingSSH || draft.sshHostOrDefault.isEmpty)
-
-                    if let sshTestMessage {
-                        Text(sshTestMessage)
-                            .font(.caption)
-                            .foregroundStyle(sshTestMessage.contains("成功") ? .green : .orange)
-                    }
+                    Text("SSH 主机在「SSH 终端」模块中独立管理，与监控服务器互不影响。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } header: {
-                    Text("SSH 直连")
-                } footer: {
-                    Text("SSH 模块会直连这里配置的地址、端口和凭据，不再通过 Agent 的 9800 端口执行命令。")
+                    Text("SSH")
                 }
 
                 Section("外观") {

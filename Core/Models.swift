@@ -129,6 +129,64 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     }
 }
 
+// MARK: - SSH 主机 (与监控服务器完全独立, Termius 风格主机档案)
+
+struct SSHHostConfig: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String = ""
+    var host: String = ""
+    var port: Int = 22
+    var username: String = "root"
+    var password: String = ""
+    var privateKey: String = ""
+    var group: String = ""
+    var color: HostColor = .orange
+    var favorite = false
+    var note: String = ""
+    var lastConnected: Date?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, username, password, privateKey
+        case group, color, favorite, note, lastConnected
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 22
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? "root"
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        privateKey = try c.decodeIfPresent(String.self, forKey: .privateKey) ?? ""
+        group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
+        color = try c.decodeIfPresent(HostColor.self, forKey: .color) ?? .orange
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
+    }
+
+    var trimmedHost: String {
+        host.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var displayName: String {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { return n }
+        return trimmedHost.isEmpty ? "未命名主机" : trimmedHost
+    }
+
+    var addressText: String {
+        guard !trimmedHost.isEmpty else { return "未配置地址" }
+        return "\(username)@\(trimmedHost):\(port)"
+    }
+
+    var subtitleText: String {
+        "ssh, \(username.isEmpty ? "root" : username), \(trimmedHost.isEmpty ? "未配置地址" : trimmedHost)"
+    }
+}
 // MARK: - 多服务器配置
 
 struct AppConfig: Codable {
