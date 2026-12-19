@@ -81,6 +81,10 @@ struct SettingsView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
 
+            Text("SSH: \(server.sshAddressText)")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+
             if !server.group.isEmpty {
                 Text("分组: \(server.group)")
                     .font(.caption)

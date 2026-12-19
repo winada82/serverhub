@@ -58,6 +58,13 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     var note: String = ""
     var lastConnected: Date?
 
+    // 真正的 SSH 客户端连接配置 (不走 Agent 9800)
+    var sshHost: String = ""          // 留空表示使用上面的 host
+    var sshPort: Int = 22
+    var sshUsername: String = "root"
+    var sshPassword: String = ""
+    var sshPrivateKey: String = ""    // PEM / OpenSSH 私钥文本 (可选)
+
     // 告警阈值 (0 = 不启用)
     var alertCPU: Int = 0          // CPU 使用率 %
     var alertMem: Int = 0          // 内存使用率 %
@@ -68,6 +75,7 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, token, pollingSeconds, useHTTPS
         case group, color, favorite, note, lastConnected
+        case sshHost, sshPort, sshUsername, sshPassword, sshPrivateKey
         case alertCPU, alertMem, alertGPUTemp, alertDisk, barkURL
     }
 
@@ -87,6 +95,11 @@ struct ServerConfig: Codable, Equatable, Identifiable {
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
+        sshHost = try c.decodeIfPresent(String.self, forKey: .sshHost) ?? ""
+        sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 22
+        sshUsername = try c.decodeIfPresent(String.self, forKey: .sshUsername) ?? "root"
+        sshPassword = try c.decodeIfPresent(String.self, forKey: .sshPassword) ?? ""
+        sshPrivateKey = try c.decodeIfPresent(String.self, forKey: .sshPrivateKey) ?? ""
         alertCPU = try c.decodeIfPresent(Int.self, forKey: .alertCPU) ?? 0
         alertMem = try c.decodeIfPresent(Int.self, forKey: .alertMem) ?? 0
         alertGPUTemp = try c.decodeIfPresent(Int.self, forKey: .alertGPUTemp) ?? 0
@@ -101,6 +114,18 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     var addressText: String {
         guard !host.isEmpty else { return "未配置地址" }
         return "\(useHTTPS ? "https" : "http")://\(host):\(port)"
+    }
+
+    var sshHostOrDefault: String {
+        sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? host
+            : sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var sshAddressText: String {
+        let target = sshHostOrDefault
+        guard !target.isEmpty else { return "未配置 SSH 地址" }
+        return "\(sshUsername.isEmpty ? "user" : sshUsername)@\(target):\(sshPort)"
     }
 }
 

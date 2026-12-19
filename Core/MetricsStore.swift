@@ -278,6 +278,33 @@ final class MetricsStore: ObservableObject {
         }
     }
 
+    /// 测试直连 SSH (不经过 Agent 9800)
+    func pingSSH(_ server: ServerConfig) async -> String {
+        let host = server.sshHostOrDefault
+        guard !host.isEmpty else { return "未配置 SSH 地址" }
+        let info = SSHConnectionInfo(
+            host: host,
+            port: server.sshPort,
+            username: server.sshUsername,
+            password: server.sshPassword
+        )
+        let client = DirectSSHClient(info: info)
+        do {
+            try await client.connect()
+            let result = try await client.exec(command: "echo __SERVERHUB_SSH_OK__ && hostname && pwd", cwd: nil)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            client.close()
+            guard result.stdout.contains("__SERVERHUB_SSH_OK__") else {
+                return "SSH 已连接, 但命令没有正常返回"
+            }
+            let hostname = result.cwd ?? ""
+            return "SSH 连接成功 ✅ \(hostname.isEmpty ? host : hostname)"
+        } catch {
+            client.close()
+            return "SSH 连接失败 ❌ \(error.localizedDescription)"
+        }
+    }
+
     private func markConnected(id: UUID) {
         guard let idx = appConfig.servers.firstIndex(where: { $0.id == id }) else { return }
         var updated = appConfig

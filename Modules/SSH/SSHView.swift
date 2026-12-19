@@ -117,11 +117,10 @@ struct SSHView: View {
     // MARK: 会话状态栏
 
     private var connectionHeader: some View {
-        let configured = !store.config.host.isEmpty
-        let scheme = store.config.useHTTPS ? "https" : "http"
-        let address = store.config.host.isEmpty
-            ? "请先在「设置」中填写服务器地址"
-            : "\(scheme)://\(store.config.host):\(store.config.port)"
+        let configured = !store.config.sshHostOrDefault.isEmpty
+        let address = store.config.sshHostOrDefault.isEmpty
+            ? "请先在「设置 → 服务器管理」中填写 SSH 地址"
+            : store.config.sshAddressText
 
         return HStack(spacing: 10) {
             Circle()
@@ -129,7 +128,7 @@ struct SSHView: View {
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(configured ? "Agent 远程终端" : "未配置服务器")
+                Text(configured ? "SSH 直连终端" : "未配置服务器")
                     .font(.caption.bold())
                     .foregroundStyle(configured ? Color.primary : Color.orange)
                 Text(address)
@@ -202,10 +201,10 @@ struct SSHView: View {
             Image(systemName: "terminal")
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(.green.opacity(0.8))
-            Text("远程 Bash 会话已就绪")
+            Text("SSH 会话已就绪")
                 .font(.subheadline.bold())
                 .foregroundStyle(.white)
-            Text("支持命令历史、常用片段和键盘快捷键\n长命令可以先填入输入框再执行")
+            Text("通过 SSH 直连服务器执行命令\n支持命令历史、常用片段和键盘快捷键")
                 .font(.caption)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)

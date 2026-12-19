@@ -42,6 +42,9 @@ final class SSHStore: ObservableObject {
     /// 持久 bash 会话的当前工作目录
     @Published var cwd: String?
 
+    private var sshClient: DirectSSHClient?
+    private var sshConnectionKey: String?
+
     @Published private(set) var history: [String] = []
     @Published var customSnippets: [SSHSnippet] = []
     @Published var fontSize: CGFloat
@@ -118,7 +121,7 @@ final class SSHStore: ObservableObject {
 
     func run(config: ServerConfig, command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isRunning, !config.host.isEmpty else { return }
+        guard !trimmed.isEmpty, !isRunning, !config.sshHostOrDefault.isEmpty else { return }
 
         recordHistory(trimmed)
         isRunning = true
@@ -128,9 +131,11 @@ final class SSHStore: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await APIClient().exec(config: config, command: trimmed)
+                let client = try self.ensureSSHClient(for: config)
+                try await client.connect()
+                let result = try await client.exec(command: trimmed, cwd: self.cwd)
                 let duration = Int(Date().timeIntervalSince(started) * 1000)
-                let code = Int(result.code)
+                let code = result.exitCode
 
                 if let cwd = result.cwd, !cwd.isEmpty {
                     self.cwd = cwd
@@ -151,11 +156,48 @@ final class SSHStore: ObservableObject {
                                            durationMs: duration, exitCode: code))
                 }
             } catch {
-                self.lines.append(Line(text: "连接或执行失败: \(error.localizedDescription)",
+                self.sshClient?.close()
+                self.sshClient = nil
+                self.sshConnectionKey = nil
+                self.lines.append(Line(text: "SSH 连接或执行失败: \(error.localizedDescription)",
                                        kind: .stderr))
             }
             self.isRunning = false
         }
+    }
+
+    private func ensureSSHClient(for config: ServerConfig) throws -> DirectSSHClient {
+        let key = [
+            config.id.uuidString,
+            config.sshHostOrDefault,
+            String(config.sshPort),
+            config.sshUsername,
+            config.sshPassword,
+            config.sshPrivateKey
+        ].joined(separator: "|")
+
+        if let sshClient, key == sshConnectionKey {
+            return sshClient
+        }
+
+        sshClient?.close()
+        let info = SSHConnectionInfo(
+            host: config.sshHostOrDefault,
+            port: config.sshPort,
+            username: config.sshUsername,
+            password: config.sshPassword
+        )
+        let client = DirectSSHClient(info: info)
+        sshClient = client
+        sshConnectionKey = key
+        return client
+    }
+
+    func disconnect() {
+        sshClient?.close()
+        sshClient = nil
+        sshConnectionKey = nil
+        cwd = nil
     }
 
     func clear() {

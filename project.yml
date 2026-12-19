@@ -8,6 +8,13 @@ settings:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     CODE_SIGN_STYLE: Automatic
+packages:
+  SwiftNIOSSH:
+    url: https://github.com/apple/swift-nio-ssh.git
+    from: 0.15.5
+  SwiftNIO:
+    url: https://github.com/apple/swift-nio.git
+    from: 2.81.0
 targets:
   ServerHub:
     type: application
@@ -17,6 +24,15 @@ targets:
       - Core
       - Modules
       - Features
+    dependencies:
+      - package: SwiftNIOSSH
+        products:
+          - NIOSSH
+      - package: SwiftNIO
+        products:
+          - NIOCore
+          - NIOPosix
+          - NIOConcurrencyHelpers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.winad.serverhub
