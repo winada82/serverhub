@@ -16,3 +16,5 @@ ci-log.txt
 ServerHub-unsigned.zip
 
 build_log.txt
+
+ci-*.log
