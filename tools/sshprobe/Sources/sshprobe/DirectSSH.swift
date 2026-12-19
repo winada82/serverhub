@@ -90,7 +90,7 @@ final class DirectSSHClient {
         channel = connected
     }
 
-    func exec(command: String, cwd: String?) async throws -> DirectSSHExecResult {
+    func exec(command: String, cwd: String?, wrap: Bool = true) async throws -> DirectSSHExecResult {
         if channel?.isActive != true {
             try await connect()
         }
@@ -100,7 +100,7 @@ final class DirectSSHClient {
 
         let resultPromise = channel.eventLoop.makePromise(of: DirectSSHExecResult.self)
         let childPromise = channel.eventLoop.makePromise(of: Channel.self)
-        let script = Self.wrappedScript(command: command, cwd: cwd)
+        let script = wrap ? Self.wrappedScript(command: command, cwd: cwd) : command
 
         try await channel.eventLoop.submit {
             ssh.createChannel(childPromise, channelType: .session) { childChannel, _ in

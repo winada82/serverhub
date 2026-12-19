@@ -12,27 +12,18 @@ do {
     try await client.connect()
     print("=== CONNECTED ===")
 
-    let r1 = try await client.exec(command: "echo __SERVERHUB_SSH_OK__ && hostname", cwd: nil)
-    print("=== R1 stdout begin ===")
-    print(r1.stdout)
-    print("=== R1 stdout end ===")
-    print("=== R1 stderr begin ===")
-    print(r1.stderr)
-    print("=== R1 stderr end ===")
-    print("=== R1 exit=\(r1.exitCode) cwd=\(r1.cwd ?? "nil") ===")
-
     let wrapped = DirectSSHClient.wrappedScript(command: "echo WRAPPED_OK && hostname", cwd: nil)
-    print("=== wrapped script ===")
-    print(wrapped)
+    print("=== SCRIPT hex ===")
+    print(wrapped.utf8.map { String(format: "%02x", $0) }.joined(separator: " "))
 
-    let r2 = try await client.exec(command: "echo WRAPPED_OK && hostname", cwd: nil)
-    print("=== R2 stdout begin ===")
-    print(r2.stdout)
-    print("=== R2 stdout end ===")
-    print("=== R2 stderr begin ===")
-    print(r2.stderr)
-    print("=== R2 stderr end ===")
-    print("=== R2 exit=\(r2.exitCode) cwd=\(r2.cwd ?? "nil") ===")
+    let rRaw = try await client.exec(command: "echo RAW_OK && hostname", cwd: nil, wrap: false)
+    print("=== RAW out=[\(rRaw.stdout)] err=[\(rRaw.stderr)] exit=\(rRaw.exitCode) ===")
+
+    let rCmd = try await client.exec(command: "tr '\\0' '@' < /proc/$$/cmdline", cwd: nil, wrap: false)
+    print("=== CMDLINE out=[\(rCmd.stdout)] err=[\(rCmd.stderr)] exit=\(rCmd.exitCode) ===")
+
+    let rWrap = try await client.exec(command: "echo WRAPPED_OK && hostname", cwd: nil, wrap: true)
+    print("=== WRAP out=[\(rWrap.stdout)] err=[\(rWrap.stderr)] exit=\(rWrap.exitCode) ===")
 
     client.close()
     print("=== PROBE DONE ===")
