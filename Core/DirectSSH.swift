@@ -135,7 +135,11 @@ final class DirectSSHClient {
         } else {
             cdPrefix = "cd -- \"$HOME\" && "
         }
-        return "\(cdPrefix){ \(command) }; __sh=$?; printf '\\n__SERVERHUB_CWD__:%s\\n' \"$PWD\"; exit $__sh"
+        let script = "\(cdPrefix){ \(command) }; __sh=$?; printf '\\n__SERVERHUB_CWD__:%s\\n' \"$PWD\"; exit $__sh"
+        // 线路命令只含安全字符 ([A-Za-z0-9+/=] 加 echo/管道/base64/bash),
+        // 避免命令中的特殊字符 (' " \ { } $ % ;) 在 NIOSSH 路径上被截断或损坏
+        let payload = Data(script.utf8).base64EncodedString()
+        return "echo \(payload) | base64 -d | bash"
     }
 
     static func parsingMarker(_ result: DirectSSHExecResult) -> DirectSSHExecResult {
