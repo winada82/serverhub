@@ -224,8 +224,10 @@ struct SSHHostsView: View {
         .contextMenu {
             Button {
                 Task {
-                    let ok = await hostStore.test(host)
-                    toast(ok ? "\(host.displayName) 连接成功 ✅" : "\(host.displayName) 连接失败")
+                    let result = await hostStore.test(host)
+                    toast(result.ok
+                          ? "\(host.displayName) \(result.message)"
+                          : "\(host.displayName): \(result.message)")
                 }
             } label: {
                 Label("测试连接", systemImage: "network")
@@ -379,10 +381,8 @@ struct SSHHostEditorView: View {
                     Task {
                         testing = true
                         testMessage = nil
-                        let ok = await hostStore.test(draft)
-                        testMessage = ok
-                            ? "连接成功 ✅"
-                            : "连接失败, 请检查地址 / 端口 / 凭据"
+                        let result = await hostStore.test(draft)
+                        testMessage = result.message
                         testing = false
                     }
                 } label: {
@@ -400,7 +400,7 @@ struct SSHHostEditorView: View {
                         .foregroundStyle(testMessage.contains("成功") ? .green : .orange)
                 }
             } footer: {
-                Text("主机信息只保存在本机，与监控服务器 (Agent) 完全独立。")
+                Text("主机信息只保存在本机，与监控服务器 (Agent) 完全独立。外网访问时端口可能与内网不同，例如 fuxina.com 的 SSH 走 18622 端口。")
             }
 
             Section("分组与备注") {

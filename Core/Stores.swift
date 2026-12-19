@@ -185,7 +185,8 @@ final class SSHStore: ObservableObject {
             host: host.trimmedHost,
             port: host.port,
             username: host.username,
-            password: host.password
+            password: host.password,
+            privateKey: host.privateKey
         )
         let client = DirectSSHClient(info: info)
         sshClient = client
@@ -608,6 +609,11 @@ enum SSHHostStatus: Equatable {
     case unknown, checking, online, failed
 }
 
+struct SSHTestResult: Equatable {
+    var ok: Bool
+    var message: String
+}
+
 @MainActor
 final class SSHHostStore: ObservableObject {
     static let shared = SSHHostStore()
@@ -705,16 +711,19 @@ final class SSHHostStore: ObservableObject {
     // MARK: 连接测试
 
     @discardableResult
-    func test(_ host: SSHHostConfig) async -> Bool {
+    func test(_ host: SSHHostConfig) async -> SSHTestResult {
         let target = host.trimmedHost
-        guard !target.isEmpty else { return false }
+        guard !target.isEmpty else {
+            return SSHTestResult(ok: false, message: "未配置地址")
+        }
         statusByID[host.id] = .checking
 
         let info = SSHConnectionInfo(
             host: target,
             port: host.port,
             username: host.username,
-            password: host.password
+            password: host.password,
+            privateKey: host.privateKey
         )
         let client = DirectSSHClient(info: info)
         do {
@@ -722,15 +731,48 @@ final class SSHHostStore: ObservableObject {
             let result = try await client.exec(command: "echo __SERVERHUB_SSH_OK__ && hostname", cwd: nil)
             try? await Task.sleep(nanoseconds: 100_000_000)
             client.close()
-            let ok = result.stdout.contains("__SERVERHUB_SSH_OK__")
-            statusByID[host.id] = ok ? .online : .failed
-            if ok { touch(host.id) }
-            return ok
+            guard result.stdout.contains("__SERVERHUB_SSH_OK__") else {
+                statusByID[host.id] = .failed
+                return SSHTestResult(ok: false, message: "SSH 已连接, 但命令没有正常返回")
+            }
+            statusByID[host.id] = .online
+            touch(host.id)
+            let hostname = result.stdout
+                .split(separator: "\n")
+                .map(String.init)
+                .dropFirst()
+                .first ?? ""
+            return SSHTestResult(ok: true, message: "连接成功 ✅ \(hostname)")
         } catch {
             client.close()
             statusByID[host.id] = .failed
-            return false
+            return SSHTestResult(ok: false, message: Self.describeSSHError(error))
         }
+    }
+
+    private static func describeSSHError(_ error: Error) -> String {
+        let desc = error.localizedDescription
+        let typeName = String(reflecting: type(of: error))
+        let lower = (typeName + " " + desc).lowercased()
+
+        if desc.contains("私钥") { return desc }
+        if lower.contains("connecttimeout") || lower.contains("timed out")
+            || lower.contains("timeout") || desc.contains("超时") {
+            return "连接超时 — 端口不通。检查端口是否正确、是否做了 NAT 映射 (例如 fuxina.com 的 SSH 端口是 18622, 不是 22)"
+        }
+        if lower.contains("refused") || desc.contains("拒绝") {
+            return "连接被拒绝 — 该端口上没有 SSH 服务, 检查端口 / NAT 映射"
+        }
+        if lower.contains("unreachable") || desc.contains("不可达") {
+            return "网络不可达 — 检查地址是否正确"
+        }
+        if lower.contains("authentication") || desc.contains("认证") {
+            return "认证失败 — 用户名 / 密码 / 私钥不正确"
+        }
+        if let local = error as? LocalizedError, let message = local.errorDescription {
+            return message
+        }
+        return "连接失败: \(desc)"
     }
 
     func testAll() {

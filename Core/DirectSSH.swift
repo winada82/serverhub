@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import NIOSSH
+import Crypto
 
 // MARK: - 直连 SSH 客户端 (基于 Apple swift-nio-ssh, 不走 Agent 9800)
 
@@ -10,6 +11,7 @@ struct SSHConnectionInfo: Equatable {
     var port: Int
     var username: String
     var password: String
+    var privateKey: String = ""
 }
 
 struct DirectSSHExecResult {
@@ -23,6 +25,7 @@ enum DirectSSHError: LocalizedError {
     case notConnected
     case authenticationNotSupported
     case invalidResponse
+    case keyProblem(String)
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +35,8 @@ enum DirectSSHError: LocalizedError {
             return "服务器不接受密码认证, 请检查用户名和密码"
         case .invalidResponse:
             return "SSH 返回了无法解析的数据"
+        case .keyProblem(let message):
+            return message
         }
     }
 }
@@ -65,7 +70,8 @@ final class DirectSSHClient {
                     let configuration = SSHClientConfiguration(
                         userAuthDelegate: DirectSSHPasswordDelegate(
                             username: self.info.username,
-                            password: self.info.password
+                            password: self.info.password,
+                            privateKeyText: self.info.privateKey
                         ),
                         serverAuthDelegate: DirectSSHHostKeyDelegate()
                     )
@@ -152,28 +158,184 @@ final class DirectSSHClient {
 final class DirectSSHPasswordDelegate: NIOSSHClientUserAuthenticationDelegate {
     private let username: String
     private let password: String
+    private let privateKey: NIOSSHPrivateKey?
+    private let keyProblem: String?
 
-    init(username: String, password: String) {
+    init(username: String, password: String, privateKeyText: String = "") {
         self.username = username.isEmpty ? "root" : username
         self.password = password
+
+        let trimmedKey = privateKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.isEmpty {
+            self.privateKey = nil
+            self.keyProblem = nil
+        } else {
+            do {
+                self.privateKey = try OpenSSHKeyParser.parse(trimmedKey)
+                self.keyProblem = nil
+            } catch {
+                self.privateKey = nil
+                self.keyProblem = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+            }
+        }
     }
 
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
-        guard availableMethods.contains(.password) else {
-            nextChallengePromise.fail(DirectSSHError.authenticationNotSupported)
+        // 优先使用私钥认证
+        if let privateKey, availableMethods.contains(.publicKey) {
+            nextChallengePromise.succeed(
+                NIOSSHUserAuthenticationOffer(
+                    username: username,
+                    serviceName: "",
+                    offer: .privateKey(.init(privateKey: privateKey))
+                )
+            )
             return
         }
 
-        nextChallengePromise.succeed(
-            NIOSSHUserAuthenticationOffer(
-                username: username,
-                serviceName: "",
-                offer: .password(.init(password: password))
+        // 密码认证
+        if availableMethods.contains(.password) {
+            nextChallengePromise.succeed(
+                NIOSSHUserAuthenticationOffer(
+                    username: username,
+                    serviceName: "",
+                    offer: .password(.init(password: password))
+                )
             )
-        )
+            return
+        }
+
+        if let keyProblem {
+            nextChallengePromise.fail(DirectSSHError.keyProblem(keyProblem))
+            return
+        }
+
+        nextChallengePromise.fail(DirectSSHError.authenticationNotSupported)
+    }
+}
+
+// MARK: - OpenSSH 私钥解析 (ed25519, 未加密)
+
+enum OpenSSHKeyParseError: LocalizedError {
+    case notOpenSSHFormat
+    case encryptedKey(String)
+    case unsupportedAlgorithm(String)
+    case malformedKey
+
+    var errorDescription: String? {
+        switch self {
+        case .notOpenSSHFormat:
+            return "私钥格式无法识别, 请粘贴 OPENSSH PRIVATE KEY 格式的内容"
+        case .encryptedKey(let cipher):
+            return "私钥已加密 (\(cipher)), 暂不支持带口令的私钥, 请改用账号密码登录"
+        case .unsupportedAlgorithm(let algorithm):
+            return "暂不支持的私钥算法: \(algorithm) (目前支持 ssh-ed25519)"
+        case .malformedKey:
+            return "私钥内容不完整或已损坏"
+        }
+    }
+}
+
+struct OpenSSHKeyParser {
+    private struct ByteReader {
+        let bytes: [UInt8]
+        var offset: Int
+
+        init(_ data: Data, offset: Int = 0) {
+            self.bytes = [UInt8](data)
+            self.offset = offset
+        }
+
+        mutating func readUInt32() throws -> UInt32 {
+            guard offset + 4 <= bytes.count else { throw OpenSSHKeyParseError.malformedKey }
+            let value = UInt32(bytes[offset]) << 24
+                | UInt32(bytes[offset + 1]) << 16
+                | UInt32(bytes[offset + 2]) << 8
+                | UInt32(bytes[offset + 3])
+            offset += 4
+            return value
+        }
+
+        mutating func readLengthPrefixedData() throws -> Data {
+            let length = try readUInt32()
+            guard Int(length) <= bytes.count - offset else { throw OpenSSHKeyParseError.malformedKey }
+            let slice = Array(bytes[offset..<offset + Int(length)])
+            offset += Int(length)
+            return Data(slice)
+        }
+
+        mutating func readLengthPrefixedString() throws -> String {
+            String(decoding: try readLengthPrefixedData(), as: UTF8.self)
+        }
+    }
+
+    /// 解析 OpenSSH 格式私钥 (未加密), 目前支持 ssh-ed25519
+    static func parse(_ text: String) throws -> NIOSSHPrivateKey {
+        let base64Body = text
+            .components(separatedBy: .newlines)
+            .filter { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return !trimmed.isEmpty && !trimmed.hasPrefix("-----")
+            }
+            .joined()
+            .replacingOccurrences(of: " ", with: "")
+
+        guard let data = Data(base64Encoded: base64Body), data.count > 24 else {
+            throw OpenSSHKeyParseError.notOpenSSHFormat
+        }
+
+        let magic = Array("openssh-key-v1\u{0000}".utf8)
+        guard data.starts(with: magic) else {
+            throw OpenSSHKeyParseError.notOpenSSHFormat
+        }
+
+        var reader = ByteReader(data, offset: magic.count)
+        let cipher = try reader.readLengthPrefixedString()
+        guard cipher == "none" else {
+            throw OpenSSHKeyParseError.encryptedKey(cipher)
+        }
+        _ = try reader.readLengthPrefixedString() // kdfname
+        _ = try reader.readLengthPrefixedString() // kdfoptions
+        let keyCount = try reader.readUInt32()
+        guard keyCount >= 1 else { throw OpenSSHKeyParseError.malformedKey }
+
+        _ = try reader.readLengthPrefixedData() // 公钥 blob
+        let privateBlob = try reader.readLengthPrefixedData()
+
+        var privateReader = ByteReader(privateBlob)
+        let check1 = try privateReader.readUInt32()
+        let check2 = try privateReader.readUInt32()
+        guard check1 == check2 else { throw OpenSSHKeyParseError.malformedKey }
+
+        let keyType = try privateReader.readLengthPrefixedString()
+        let publicKeyData = try privateReader.readLengthPrefixedData()
+        let secretData = [UInt8](try privateReader.readLengthPrefixedData())
+
+        switch keyType {
+        case "ssh-ed25519":
+            let seeds: [[UInt8]]
+            if secretData.count == 64 {
+                seeds = [Array(secretData[0..<32]), Array(secretData[32..<64])]
+            } else if secretData.count == 32 {
+                seeds = [secretData]
+            } else {
+                throw OpenSSHKeyParseError.malformedKey
+            }
+
+            for seed in seeds {
+                guard let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: Data(seed)) else { continue }
+                if key.publicKey.rawRepresentation == publicKeyData {
+                    return NIOSSHPrivateKey(ed25519Key: key)
+                }
+            }
+            throw OpenSSHKeyParseError.malformedKey
+        default:
+            throw OpenSSHKeyParseError.unsupportedAlgorithm(keyType)
+        }
     }
 }
 
