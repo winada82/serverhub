@@ -8,66 +8,62 @@ let info = SSHConnectionInfo(
     privateKey: ""
 )
 
-// MARK: - 连接 1: 通道复用 + 逐字符诊断 + base64 修复验证
-let client = DirectSSHClient(info: info)
+// MARK: A) 原始复用测试: 1 连接, 10 条原始短命令 (wrap:false, 不重试) — 检验延迟触发是否修复竞态
+print("=== A) RAW REUSE (1 conn, 10 raw execs) ===")
 do {
-    try await client.connect()
-    print("=== CONNECTED ===")
-
-    // 1) 通道复用测试: 同一简单命令连续三次
-    for label in ["FIRST", "SECOND", "THIRD"] {
-        let r = try await client.exec(command: "echo \(label)_OK", cwd: nil, wrap: false)
-        print("=== REUSE[\(label)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) ===")
+    let c = DirectSSHClient(info: info)
+    try await c.connect()
+    for i in 1...10 {
+        let r = try await c.exec(command: "echo RAW\(i)", cwd: nil, wrap: false)
+        print("A[\(i)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode)")
     }
-
-    // 2) 逐字符诊断 (wrap:false, 原样发送)
-    let tests: [(String, String)] = [
-        ("squote",    "echo 'q'"),
-        ("dquote",    "echo \"q\""),
-        ("dollar",    "echo $HOME"),
-        ("backslash", "echo a\\b"),
-        ("brace",     "echo {b}"),
-        ("percent",   "echo %s"),
-        ("semicolon", "echo a; echo b"),
-    ]
-    for (name, cmd) in tests {
-        let r = try await client.exec(command: cmd, cwd: nil, wrap: false)
-        print("=== CHAR[\(name)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) ===")
-    }
-
-    // 3) 长度测试: 200 位数字
-    let longCmd = "echo " + String(repeating: "0123456789", count: 20)
-    let rLong = try await client.exec(command: longCmd, cwd: nil, wrap: false)
-    print("=== LEN200 out=[\(rLong.stdout)] err=[\(rLong.stderr)] exit=\(rLong.exitCode) ===")
-
-    // 4) base64 修复验证 (wrap:true, 新 wrappedScript) — 同连接连续三次
-    for i in 1...3 {
-        let r = try await client.exec(command: "echo B64_FIX_OK && hostname", cwd: nil)
-        print("=== B64FIX[\(i)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) cwd=[\(r.cwd ?? "nil")] ===")
-    }
-
-    // 5) cwd 跟踪验证
-    let rCwd = try await client.exec(command: "pwd", cwd: "/tmp")
-    print("=== CWDCHECK out=[\(rCwd.stdout)] err=[\(rCwd.stderr)] exit=\(rCwd.exitCode) cwd=[\(rCwd.cwd ?? "nil")] ===")
-
-    client.close()
-    print("=== CONN1 DONE ===")
+    c.close()
 } catch {
-    print("=== CONN1 FAILED: \(error) ===")
-    client.close()
+    print("A FAILED: \(error)")
 }
 
-// MARK: - 连接 2: 新连接首条命令验证 base64 修复
-let client2 = DirectSSHClient(info: info)
-do {
-    try await client2.connect()
-    print("=== CONNECTED2 ===")
-    let r = try await client2.exec(command: "echo B64_FIRST_OK && hostname", cwd: nil)
-    print("=== B64FIRST out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) cwd=[\(r.cwd ?? "nil")] ===")
-    client2.close()
-    print("=== PROBE DONE ===")
-} catch {
-    print("=== CONN2 FAILED: \(error) ===")
-    print("=== PROBE DONE ===")
-    exit(1)
+// MARK: B) 长度测试: 每次新连接 (raw, wrap:false) — 检测按长度截断
+print("=== B) LENGTH (fresh conn each) ===")
+for n in [20, 100, 400, 1000] {
+    do {
+        let c = DirectSSHClient(info: info)
+        try await c.connect()
+        let cmd = "echo " + String(repeating: "A", count: n)
+        let r = try await c.exec(command: cmd, cwd: nil, wrap: false)
+        let outLen = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).count
+        print("B[\(n)] outLen=\(outLen) expect=\(n) exit=\(r.exitCode)")
+        c.close()
+    } catch {
+        print("B[\(n)] FAILED: \(error)")
+    }
 }
+
+// MARK: C) 完整修复测试: 每次新连接 (wrap:true = base64 + 延迟触发 + marker 重试)
+print("=== C) WRAPPED FIX (fresh conn each, retry on) ===")
+for i in 1...3 {
+    do {
+        let c = DirectSSHClient(info: info)
+        try await c.connect()
+        let r = try await c.exec(command: "echo FIX\(i)_OK && hostname", cwd: nil)
+        print("C[\(i)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) cwd=[\(r.cwd ?? "nil")]")
+        c.close()
+    } catch {
+        print("C[\(i)] FAILED: \(error)")
+    }
+}
+
+// MARK: D) 完整修复 + 复用: 1 连接, 6 条包装命令 (wrap:true, 重试) — 检验同连接重试
+print("=== D) WRAPPED REUSE (1 conn, 6 wrapped execs, retry on) ===")
+do {
+    let c = DirectSSHClient(info: info)
+    try await c.connect()
+    for i in 1...6 {
+        let r = try await c.exec(command: "echo W\(i) && pwd", cwd: nil)
+        print("D[\(i)] out=[\(r.stdout)] err=[\(r.stderr)] exit=\(r.exitCode) cwd=[\(r.cwd ?? "nil")]")
+    }
+    c.close()
+} catch {
+    print("D FAILED: \(error)")
+}
+
+print("=== PROBE DONE ===")

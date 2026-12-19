@@ -90,32 +90,41 @@ final class DirectSSHClient {
         channel = connected
     }
 
-    func exec(command: String, cwd: String?) async throws -> DirectSSHExecResult {
-        if channel?.isActive != true {
-            try await connect()
-        }
-        guard let channel, let ssh = sshHandler else {
-            throw DirectSSHError.notConnected
-        }
-
-        let resultPromise = channel.eventLoop.makePromise(of: DirectSSHExecResult.self)
-        let childPromise = channel.eventLoop.makePromise(of: Channel.self)
-        let script = Self.wrappedScript(command: command, cwd: cwd)
-
-        try await channel.eventLoop.submit {
-            ssh.createChannel(childPromise, channelType: .session) { childChannel, _ in
-                childChannel.eventLoop.makeCompletedFuture {
-                    try childChannel.pipeline.syncOperations.addHandler(
-                        DirectSSHExecHandler(command: script, resultPromise: resultPromise)
-                    )
-                }
+    func exec(command: String, cwd: String?, maxAttempts: Int = 3) async throws -> DirectSSHExecResult {
+        for attempt in 0..<maxAttempts {
+            if channel?.isActive != true {
+                try await connect()
             }
-        }.get()
+            guard let channel, let ssh = sshHandler else {
+                throw DirectSSHError.notConnected
+            }
 
-        let child = try await childPromise.futureResult.get()
-        _ = child
-        let result = try await resultPromise.futureResult.get()
-        return Self.parsingMarker(result)
+            let resultPromise = channel.eventLoop.makePromise(of: DirectSSHExecResult.self)
+            let childPromise = channel.eventLoop.makePromise(of: Channel.self)
+            let script = Self.wrappedScript(command: command, cwd: cwd)
+
+            try await channel.eventLoop.submit {
+                ssh.createChannel(childPromise, channelType: .session) { childChannel, _ in
+                    childChannel.eventLoop.makeCompletedFuture {
+                        try childChannel.pipeline.syncOperations.addHandler(
+                            DirectSSHExecHandler(command: script, resultPromise: resultPromise)
+                        )
+                    }
+                }
+            }.get()
+
+            let child = try await childPromise.futureResult.get()
+            _ = child
+            let result = try await resultPromise.futureResult.get()
+            let parsed = Self.parsingMarker(result)
+
+            // 包装脚本完整执行时一定会回传 __SERVERHUB_CWD__ marker (cwd 被解析出来)。
+            // 没有 marker 说明命令在路上被截断/丢失, 重试一次 (新 child channel)。
+            if parsed.cwd != nil || attempt == maxAttempts - 1 {
+                return parsed
+            }
+        }
+        throw DirectSSHError.invalidResponse
     }
 
     func close() {
@@ -378,8 +387,13 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
     }
 
     func channelActive(context: ChannelHandlerContext) {
+        let channel = context.channel
         let request = SSHChannelRequestEvent.ExecRequest(command: command, wantReply: false)
-        context.triggerUserOutboundEvent(request)
+        // 推迟到下一个事件循环周期再发送 exec 请求, 确保子通道与多路复用器
+        // 完全激活后再写入, 避免命令在通道激活竞态中被截断或丢弃
+        channel.eventLoop.execute {
+            channel.triggerUserOutboundEvent(request, promise: nil)
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
