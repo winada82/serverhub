@@ -80,8 +80,11 @@ struct SSHView: View {
             }
         }
         .sheet(isPresented: $showHistory) {
-            SSHHistoryView(input: $input, inputFocused: $inputFocused)
-                .environmentObject(ssh)
+            SSHHistoryView(input: $input, inputFocused: Binding(
+                get: { inputFocused },
+                set: { inputFocused = $0 }
+            ))
+            .environmentObject(ssh)
         }
         .sheet(isPresented: $showSnippets) {
             SnippetManagerView()
@@ -128,7 +131,7 @@ struct SSHView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(configured ? "Agent 远程终端" : "未配置服务器")
                     .font(.caption.bold())
-                    .foregroundStyle(configured ? .primary : .orange)
+                    .foregroundStyle(configured ? Color.primary : Color.orange)
                 Text(address)
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
