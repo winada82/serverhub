@@ -152,7 +152,9 @@ struct TerminalCanvasView: View {
                         let text = Text(String(cell.character))
                             .font(Font(wfont))
                             .foregroundColor(Color(fgColor).opacity(opacity))
-                        context.draw(text, at: CGPoint(x: x + m.cellWidth, y: y + m.cellHeight / 2), anchor: UnitPoint(x: 0.5, y: 0.5))
+                        // 与窄字符基线对齐: 宽字体更大, 按 ascender 差值上移
+                        let wideTopY = y + m.font.ascender - m.wideFont.ascender
+                        context.draw(text, at: CGPoint(x: x + m.cellWidth, y: wideTopY), anchor: UnitPoint(x: 0.5, y: 0))
                     }
                     if cell.flags.contains(.underline) {
                         var path = Path()
