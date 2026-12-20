@@ -152,6 +152,13 @@ struct SSHView: View {
                 )
             }
         }
+        // 键盘通知同步真实状态: 避免 keyboardFocused 与实际键盘脱节 (如第三方输入法自动激活)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardFocused = false
+        }
         .background(Color(.systemGroupedBackground))
     }
 
@@ -401,6 +408,7 @@ struct SSHView: View {
         guard !trimmed.isEmpty else { return }
         session.sendText(trimmed + "\r")
         session.noteTyped(trimmed + "\r")
+        focusToken += 1
         keyboardFocused = true
     }
 

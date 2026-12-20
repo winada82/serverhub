@@ -43,9 +43,10 @@ struct TerminalKeyboardView: UIViewRepresentable {
         }
         let coordinator = context.coordinator
         if isFocused {
-            if (tokenChanged || !uiView.isFirstResponder), uiView.window != nil {
+            // 仅在 token 变化 (点终端/片段/键盘按钮) 时显式聚焦。
+            // 不再每帧自动抢焦点, 避免打断搜狗等第三方输入法的组合输入导致面板错乱。
+            if tokenChanged, uiView.window != nil {
                 DispatchQueue.main.async {
-                    // 执行时再确认一次: 若期间已被收起则不再抢焦点, 避免键盘弹回
                     guard coordinator.parent.isFocused,
                           let field = coordinator.field,
                           field.window != nil,
@@ -54,9 +55,9 @@ struct TerminalKeyboardView: UIViewRepresentable {
                 }
             }
         } else if uiView.isFirstResponder {
-            // 延迟到下一个 runloop 收起, 避免被系统更新流程覆盖
+            // 延迟收起; 直接使用 uiView 确保可靠
             DispatchQueue.main.async {
-                coordinator.field?.resignFirstResponder()
+                uiView.resignFirstResponder()
             }
         }
     }
