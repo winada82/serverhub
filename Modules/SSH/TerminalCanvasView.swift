@@ -131,7 +131,7 @@ struct TerminalCanvasView: View {
                     continue
                 }
 
-                var fgColor = TerminalPalette.uiColor(for: cell.fg, fallback: defaultFG)
+                var fgColor = TerminalPalette.uiColor(for: TerminalPalette.resolvedFG(cell), fallback: defaultFG)
                 var bgColor = TerminalPalette.uiColor(for: cell.bg, fallback: defaultBG)
                 if cell.flags.contains(.inverse) {
                     swap(&fgColor, &bgColor)

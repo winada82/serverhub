@@ -18,6 +18,15 @@ enum TerminalPalette {
         (92, 92, 255), (255, 0, 255), (0, 255, 255), (255, 255, 255),
     ]
 
+    /// xterm/Moba 渲染规则: bold + 基本色 (0-7) 映射到亮色变体 (8-15)。
+    /// 例如 ls 目录色 01;34 应渲染为亮蓝, 与 MobaXterm/xterm 一致。
+    static func resolvedFG(_ cell: TerminalCell) -> TerminalColor {
+        if cell.flags.contains(.bold), case let .indexed(i) = cell.fg, (0...7).contains(i) {
+            return .indexed(i + 8)
+        }
+        return cell.fg
+    }
+
     static func uiColor(for color: TerminalColor, fallback: UIColor) -> UIColor {
         switch color {
         case .default:
