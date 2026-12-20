@@ -7,6 +7,8 @@ import UIKit
 /// 输入框本身永远保持为空 (退格/回车等由回调处理)。
 struct TerminalKeyboardView: UIViewRepresentable {
     @Binding var isFocused: Bool
+    /// 每次递增都会强制重新聚焦 (点击终端区域时调用)
+    var focusToken: Int = 0
     /// 普通字符输入 (含退格 \u{7f})
     var onText: (String) -> Void
     /// 回车键
@@ -35,8 +37,12 @@ struct TerminalKeyboardView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextField, context: Context) {
         context.coordinator.parent = self
+        let tokenChanged = context.coordinator.lastToken != focusToken
+        if tokenChanged {
+            context.coordinator.lastToken = focusToken
+        }
         if isFocused {
-            if uiView.window != nil, !uiView.isFirstResponder {
+            if tokenChanged || uiView.window != nil, uiView.window != nil, !uiView.isFirstResponder {
                 DispatchQueue.main.async { [weak uiView] in
                     uiView?.becomeFirstResponder()
                 }
@@ -49,6 +55,7 @@ struct TerminalKeyboardView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: TerminalKeyboardView
         weak var field: UITextField?
+        var lastToken = -1
 
         init(_ parent: TerminalKeyboardView) {
             self.parent = parent

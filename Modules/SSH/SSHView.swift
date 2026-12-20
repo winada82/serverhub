@@ -11,6 +11,7 @@ struct SSHView: View {
     @StateObject private var ssh = SSHStore()
 
     @State private var keyboardFocused = false
+    @State private var focusToken = 0
     @State private var ctrlSticky = false
     @State private var showHistory = false
     @State private var showSnippets = false
@@ -187,6 +188,7 @@ struct SSHView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onTapGesture {
+                focusToken += 1
                 keyboardFocused = true
             }
     }
@@ -326,6 +328,7 @@ struct SSHView: View {
     private var hiddenKeyboard: some View {
         TerminalKeyboardView(
             isFocused: $keyboardFocused,
+            focusToken: focusToken,
             onText: handleKeyboardText,
             onReturn: {
                 session.sendText("\r")
