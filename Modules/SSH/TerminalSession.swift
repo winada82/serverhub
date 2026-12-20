@@ -148,6 +148,12 @@ final class TerminalSession: ObservableObject {
 
     // MARK: 尺寸 / 清理
 
+    /// 回看滚动 (拖拽手势 / 回到底部按钮)
+    func setScrollOffset(_ n: Int) {
+        screen.setScrollOffset(n)
+        renderVersion &+= 1
+    }
+
     func resize(cols: Int, rows: Int) {
         screen.resize(cols: cols, rows: rows)
         ssh?.resize(cols: screen.cols, rows: screen.rows)

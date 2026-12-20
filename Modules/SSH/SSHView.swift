@@ -33,6 +33,13 @@ struct SSHView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
+                    keyboardFocused.toggle()
+                } label: {
+                    Image(systemName: "keyboard")
+                }
+                .accessibilityLabel("显示/隐藏键盘")
+
+                Button {
                     showHistory = true
                 } label: {
                     Image(systemName: "clock.arrow.circlepath")
@@ -187,6 +194,22 @@ struct SSHView: View {
         TerminalCanvasView(session: session, fontSize: ssh.fontSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            .overlay(alignment: .bottomTrailing) {
+                // 回看历史时显示"回到底部"按钮
+                if session.screen.scrollOffset > 0 {
+                    Button {
+                        session.setScrollOffset(0)
+                    } label: {
+                        Label("回到底部", systemImage: "arrow.down")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(.thinMaterial))
+                    }
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 10)
+                }
+            }
             .onTapGesture {
                 focusToken += 1
                 keyboardFocused = true

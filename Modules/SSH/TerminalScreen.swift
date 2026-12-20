@@ -116,6 +116,12 @@ final class TerminalScreen {
     private var savedCursor: (row: Int, col: Int)?
     private var altSavedCursor: (row: Int, col: Int)?
 
+    // 回看缓冲 (scrollback): 滚出屏幕顶部的历史行
+    private var scrollback: [[TerminalCell]] = []
+    private static let maxScrollbackLines = 3000
+    /// 回看偏移: 0 = 最新屏幕; N = 向上回看 N 行
+    private(set) var scrollOffset = 0
+
     // 解析器状态
     private enum ParserState {
         case ground, escape, csi, osc, oscEscape, dcs, charset
@@ -153,6 +159,20 @@ final class TerminalScreen {
         return grid[row][col]
     }
 
+    var scrollbackCount: Int { scrollback.count }
+
+    func scrollbackCell(row: Int, col: Int) -> TerminalCell {
+        guard row >= 0, row < scrollback.count else { return TerminalCell() }
+        let line = scrollback[row]
+        guard col >= 0, col < line.count else { return TerminalCell() }
+        return line[col]
+    }
+
+    /// 设置回看偏移 (0 = 最新屏幕, 最大 = scrollback.count)
+    func setScrollOffset(_ n: Int) {
+        scrollOffset = min(max(n, 0), scrollback.count)
+    }
+
     var isApplicationCursorKeys: Bool { applicationCursorKeys }
 
     /// 方向键序列: 1上 2下 3右 4左
@@ -168,6 +188,16 @@ final class TerminalScreen {
     /// 当前屏幕文本 (用于复制)
     func snapshotText() -> String {
         var lines: [String] = []
+        // 包含回看缓冲 (历史内容), 方便整屏复制
+        for row in 0..<scrollback.count {
+            var line = ""
+            for col in 0..<scrollback[row].count {
+                let cell = scrollback[row][col]
+                if cell.isWideContinuation { continue }
+                line.append(cell.character)
+            }
+            lines.append(rtrim(line))
+        }
         for row in 0..<rows {
             var line = ""
             for col in 0..<cols {
@@ -188,6 +218,8 @@ final class TerminalScreen {
         cursorRow = 0
         cursorCol = 0
         pendingWrap = false
+        scrollback.removeAll()
+        scrollOffset = 0
     }
 
     // MARK: 尺寸变化
@@ -641,11 +673,25 @@ final class TerminalScreen {
         let bottom = scrollBottom
         let count = min(n, bottom - top)
         guard count > 0 else { return }
+        // 全屏滚动时, 滚出顶部的行存入回看缓冲
+        if top == 0 && bottom == rows {
+            pushScrollback(grid, from: 0, count: count)
+        }
         for row in top..<(bottom - count) {
             grid[row] = grid[row + count]
         }
         for row in (bottom - count)..<bottom {
             grid[row] = TerminalScreen.blankRow(cols: cols, bg: bg)
+        }
+    }
+
+    /// 把网格 [from, from+count) 行复制进回看缓冲
+    private func pushScrollback(_ lines: [[TerminalCell]], from: Int, count: Int) {
+        for i in from..<min(from + count, lines.count) {
+            scrollback.append(lines[i])
+            if scrollback.count > TerminalScreen.maxScrollbackLines {
+                scrollback.removeFirst(1)
+            }
         }
     }
 
@@ -668,6 +714,10 @@ final class TerminalScreen {
     private func insertLines(_ n: Int) {
         let count = min(n, scrollBottom - cursorRow)
         guard count > 0 else { return }
+        // 全屏顶行插入时, 底部滚出的行存入回看缓冲
+        if scrollTop == 0 && scrollBottom == rows && cursorRow == 0 {
+            pushScrollback(grid, from: rows - count, count: count)
+        }
         scrollRegionDown(from: cursorRow, n: count)
         var row = cursorRow
         while row < cursorRow + count && row < scrollBottom {

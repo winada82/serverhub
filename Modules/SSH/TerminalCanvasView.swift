@@ -27,6 +27,9 @@ struct TerminalCanvasView: View {
     let fontSize: CGFloat
 
     @State private var metrics = TerminalMetrics(fontSize: 12.5)
+    /// 拖拽回看状态
+    @State private var dragActive = false
+    @State private var dragBaseOffset = 0
 
     private let backgroundColor = UIColor(red: 0.055, green: 0.062, blue: 0.075, alpha: 1)
     private let defaultFG = UIColor(white: 0.92, alpha: 1)
@@ -52,6 +55,24 @@ struct TerminalCanvasView: View {
                 .onAppear {
                     handleResize(geo.size)
                 }
+                .gesture(
+                    // 上下拖拽 = 回看历史输出
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            if !dragActive {
+                                dragActive = true
+                                dragBaseOffset = session.screen.scrollOffset
+                            }
+                            let lines = Int(value.translation.height / metrics.cellHeight)
+                            let newOffset = min(max(dragBaseOffset + lines, 0), session.screen.scrollbackCount)
+                            if newOffset != session.screen.scrollOffset {
+                                session.setScrollOffset(newOffset)
+                            }
+                        }
+                        .onEnded { _ in
+                            dragActive = false
+                        }
+                )
             }
         }
         .background(Color(UIColor(red: 0.055, green: 0.062, blue: 0.075, alpha: 1)))
@@ -78,12 +99,23 @@ struct TerminalCanvasView: View {
         let cols = screen.cols
         let rows = screen.rows
         let visibleRows = min(rows, Int(size.height / m.cellHeight) + 1)
+        let offset = min(screen.scrollOffset, screen.scrollbackCount)
+        let sbCount = screen.scrollbackCount
 
         for row in 0..<visibleRows {
             let y = CGFloat(row) * m.cellHeight
+            // 回看时: 显示行映射到 回看缓冲 / 当前屏幕
+            let virtualRow = offset == 0 ? row : sbCount - offset + row
             var col = 0
             while col < cols {
-                let cell = screen.cell(row: row, col: col)
+                let cell: TerminalCell
+                if offset == 0 {
+                    cell = screen.cell(row: row, col: col)
+                } else if virtualRow < sbCount {
+                    cell = screen.scrollbackCell(row: virtualRow, col: col)
+                } else {
+                    cell = screen.cell(row: virtualRow - sbCount, col: col)
+                }
                 if cell.isWideContinuation {
                     col += 1
                     continue
@@ -94,7 +126,14 @@ struct TerminalCanvasView: View {
                 var runEnd = col + 1
                 var runCol = col + 1
                 while runCol < cols {
-                    let next = screen.cell(row: row, col: runCol)
+                    let next: TerminalCell
+                    if offset == 0 {
+                        next = screen.cell(row: row, col: runCol)
+                    } else if virtualRow < sbCount {
+                        next = screen.scrollbackCell(row: virtualRow, col: runCol)
+                    } else {
+                        next = screen.cell(row: virtualRow - sbCount, col: runCol)
+                    }
                     if next.isWideContinuation {
                         runText.append(" ")
                         runEnd += 1
@@ -147,8 +186,8 @@ struct TerminalCanvasView: View {
             }
         }
 
-        // 光标
-        if screen.cursorVisible && blinkOn && session.isRunning {
+        // 光标 (仅最新屏幕时显示)
+        if offset == 0, screen.cursorVisible, blinkOn, session.isRunning {
             let cx = CGFloat(screen.cursorCol) * m.cellWidth
             let cy = CGFloat(screen.cursorRow) * m.cellHeight
             let cursorColor = UIColor(white: 0.85, alpha: 1)
