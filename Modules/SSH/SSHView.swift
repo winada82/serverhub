@@ -17,6 +17,8 @@ struct SSHView: View {
     @State private var showSnippets = false
     @State private var showClearConfirm = false
     @State private var toastMessage: String?
+    /// 切换输入法时 hide->show 间隔内延迟确认收起, 避免 resign 打断第三方输入法会话
+    @State private var hideConfirmWork: DispatchWorkItem?
 
     private let terminalBackground = Color(red: 0.055, green: 0.062, blue: 0.075)
 
@@ -154,10 +156,17 @@ struct SSHView: View {
         }
         // 键盘通知同步真实状态: 避免 keyboardFocused 与实际键盘脱节 (如第三方输入法自动激活)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            hideConfirmWork?.cancel()
             keyboardFocused = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardFocused = false
+            // 切换输入法时系统先 hide 再 show (间隔很短): 延迟确认收起。
+            // 避免交换期间 resign 第一响应者打断搜狗等第三方输入法的会话,
+            // 否则切回来时输入法会新开 session, 中英文状态被重置为默认英文。
+            hideConfirmWork?.cancel()
+            let work = DispatchWorkItem { keyboardFocused = false }
+            hideConfirmWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
         }
         .background(Color(.systemGroupedBackground))
     }
@@ -442,6 +451,7 @@ struct SSHView: View {
 
     /// 收起键盘: 绑定置 false + 系统级兜底 (让当前第一响应者直接 resign)
     private func dismissKeyboard() {
+        hideConfirmWork?.cancel()
         keyboardFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
