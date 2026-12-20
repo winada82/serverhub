@@ -3,8 +3,10 @@ import UIKit
 
 // MARK: - 终端键盘输入 (隐藏 UITextField 捕获逐键输入)
 
-/// 用隐藏 UITextField 捕获键盘输入: 每按一个键把 replacementString 原样发给远程,
-/// 输入框本身永远保持为空 (退格/回车等由回调处理)。
+/// 用隐藏 UITextField 捕获键盘输入: 每按一个键把 replacementString 原样发给远程。
+/// 输入框始终保留一个不可见的哨兵字符: 部分第三方输入法 (搜狗等) 在输入框为空时
+/// 会吞掉退格键, 导致删除回调不触发; 有哨兵字符后退格走正常删除路径
+/// (deleteBackward / shouldChangeCharactersIn), 两条路径都兜底。
 struct TerminalKeyboardView: UIViewRepresentable {
     @Binding var isFocused: Bool
     /// 每次递增都会强制重新聚焦 (点击终端区域时调用)
@@ -31,6 +33,8 @@ struct TerminalKeyboardView: UIViewRepresentable {
         field.backgroundColor = .clear
         field.textColor = .clear
         field.delegate = context.coordinator
+        // 不可见哨兵字符: 保证输入框始终有可删除内容
+        field.text = " "
         context.coordinator.field = field
         return field
     }
@@ -66,9 +70,23 @@ struct TerminalKeyboardView: UIViewRepresentable {
         var parent: TerminalKeyboardView
         weak var field: UITextField?
         var lastToken = -1
+        /// 退格去重: 同一次按键可能同时触发 deleteBackward 与 shouldChange, 避免重复发 DEL
+        private var lastBackspaceAt = Date.distantPast
 
         init(_ parent: TerminalKeyboardView) {
             self.parent = parent
+        }
+
+        /// 向远程发送 DEL (40ms 内去重)
+        func emitBackspace() {
+            let now = Date()
+            if now.timeIntervalSince(lastBackspaceAt) < 0.04 { return }
+            lastBackspaceAt = now
+            parent.onText("\u{7f}")
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            moveCursorToEnd(textField)
         }
 
         func textField(
@@ -76,15 +94,30 @@ struct TerminalKeyboardView: UIViewRepresentable {
             shouldChangeCharactersIn range: NSRange,
             replacementString string: String
         ) -> Bool {
-            if !string.isEmpty {
+            if string.isEmpty {
+                // 删除操作 (退格 / 选中删除): 发 DEL
+                emitBackspace()
+            } else {
                 parent.onText(string)
             }
-            return false // 输入框保持为空
+            DispatchQueue.main.async { [weak textField] in
+                guard let textField else { return }
+                moveCursorToEnd(textField)
+            }
+            return false // 输入框保持哨兵字符, 由终端回显负责显示
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             parent.onReturn()
             return false // 不收起键盘
+        }
+
+        /// 光标保持在末尾 (哨兵字符之后), 确保下一次退格命中删除路径
+        private func moveCursorToEnd(_ textField: UITextField) {
+            guard let doc = textField.beginningOfDocument else { return }
+            let length = (textField.text ?? "").utf16.count
+            guard let end = textField.position(from: doc, offset: length) else { return }
+            textField.selectedTextRange = textField.textRange(from: end, to: end)
         }
     }
 }
@@ -97,17 +130,20 @@ final class TerminalInputField: UITextField {
 
     override func deleteBackward() {
         if let coord = delegate as? TerminalKeyboardView.Coordinator {
-            coord.parent.onText("\u{7f}")
+            coord.emitBackspace()
         }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil,
-           let coord = delegate as? TerminalKeyboardView.Coordinator,
-           coord.parent.isFocused,
-           !isFirstResponder {
-            becomeFirstResponder()
+        if window != nil {
+            // 哨兵字符丢失时恢复
+            if (text ?? "").isEmpty { text = " " }
+            if let coord = delegate as? TerminalKeyboardView.Coordinator,
+               coord.parent.isFocused,
+               !isFirstResponder {
+                becomeFirstResponder()
+            }
         }
     }
 }
