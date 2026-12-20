@@ -159,6 +159,18 @@ final class TerminalScreen {
         return grid[row][col]
     }
 
+    /// 读取指定行的文本 (补全引擎取当前输入行用; 跳过宽字符续格)
+    func lineText(row: Int) -> String {
+        guard row >= 0, row < rows else { return "" }
+        var s = ""
+        for col in 0..<cols {
+            let c = grid[row][col]
+            if c.isWideContinuation { continue }
+            s.append(c.character)
+        }
+        return s
+    }
+
     var scrollbackCount: Int { scrollback.count }
 
     func scrollbackCell(row: Int, col: Int) -> TerminalCell {

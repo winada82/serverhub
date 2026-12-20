@@ -19,6 +19,9 @@ struct SSHView: View {
     @State private var toastMessage: String?
     /// 切换输入法时 hide->show 间隔内延迟确认收起, 避免 resign 打断第三方输入法会话
     @State private var hideConfirmWork: DispatchWorkItem?
+    /// 命令补全候选与远程命令列表缓存
+    @State private var suggestions: [String] = []
+    @State private var remoteCommands: [String] = []
 
     private let terminalBackground = Color(red: 0.055, green: 0.062, blue: 0.075)
 
@@ -26,6 +29,7 @@ struct SSHView: View {
         VStack(spacing: 0) {
             connectionHeader
             terminalArea
+            suggestionBar
             specialKeyBar
             snippetBar
             hiddenKeyboard
@@ -168,6 +172,13 @@ struct SSHView: View {
             hideConfirmWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
         }
+        .task {
+            await loadRemoteCommandsIfNeeded()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await MainActor.run { refreshSuggestions() }
+            }
+        }
         .background(Color(.systemGroupedBackground))
     }
 
@@ -235,6 +246,79 @@ struct SSHView: View {
                 focusToken += 1
                 keyboardFocused = true
             }
+    }
+
+    // MARK: 命令补全
+
+    /// 加载远程命令列表: 优先用 7 天缓存, 缺失时后台 exec 抓取并缓存
+    private func loadRemoteCommandsIfNeeded() async {
+        if let cached = CommandCompletion.cachedCommands(hostId: "\(host.id)") {
+            await MainActor.run { remoteCommands = cached }
+            return
+        }
+        let fetched = await CommandCompletion.fetchRemoteCommands(host: host)
+        guard !fetched.isEmpty else { return }
+        CommandCompletion.saveCommands(fetched, hostId: "\(host.id)")
+        await MainActor.run { remoteCommands = fetched }
+    }
+
+    /// 从屏幕当前行提取正在输入的词, 生成补全候选
+    private func refreshSuggestions() {
+        let line = session.screen.lineText(row: session.screen.cursorRow)
+        let word = CommandCompletion.currentWord(lineText: line)
+        let source = CommandCompletion.Source(
+            history: ssh.history,
+            snippets: ssh.customSnippets.map { $0.command } + SSHStore.builtinSnippets.map { $0.command },
+            remoteCommands: remoteCommands
+        )
+        let next = CommandCompletion.suggestions(for: word, source: source)
+        if next != suggestions { suggestions = next }
+    }
+
+    /// 点击补全候选: 发送候选与当前词的差值; 词已过期则整串发送
+    private func applySuggestion(_ s: String) {
+        let line = session.screen.lineText(row: session.screen.cursorRow)
+        let word = CommandCompletion.currentWord(lineText: line)
+        guard s.hasPrefix(word), word.count < s.count else {
+            session.sendText(s)
+            session.noteTyped(s)
+            return
+        }
+        let suffix = String(s.dropFirst(word.count))
+        session.sendText(suffix)
+        session.noteTyped(suffix)
+    }
+
+    /// 补全候选条: 有候选时显示在特殊键栏上方
+    private var suggestionBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Image(systemName: "wand.and.stars")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(suggestions, id: \.self) { s in
+                    Button {
+                        applySuggestion(s)
+                    } label: {
+                        Text(s)
+                            .font(.system(.caption, design: .monospaced))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.blue.opacity(0.16)))
+                            .foregroundStyle(Color.blue)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(terminalBackground)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+        }
     }
 
     // MARK: Termius 风格特殊键工具栏
