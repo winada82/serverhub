@@ -435,7 +435,7 @@ struct SSHView: View {
     /// 收起键盘: 绑定置 false + 系统级兜底 (让当前第一响应者直接 resign)
     private func dismissKeyboard() {
         keyboardFocused = false
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func toast(_ message: String) {
