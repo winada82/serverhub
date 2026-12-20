@@ -38,7 +38,7 @@ struct TerminalCanvasView: View {
 
         return GeometryReader { geo in
             TimelineView(.animation(minimumInterval: 0.5, paused: !session.isRunning)) { timeline in
-                Canvas(rendersAsynchronously: true) { context, size in
+                Canvas(rendersAsynchronously: false) { context, size in
                     let blinkOn = Int(timeline.date.timeIntervalSince1970 / 0.5) % 2 == 0
                     render(context: &context, size: size, blinkOn: blinkOn)
                 }

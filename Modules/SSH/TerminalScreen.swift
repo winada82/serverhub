@@ -814,6 +814,8 @@ final class TerminalScreen {
 
     private func putPrintable(_ ch: Character) {
         guard let first = ch.unicodeScalars.first else { return }
+        // 越界保险: 光标超出网格时直接丢弃, 避免数组越界崩溃
+        guard cursorRow >= 0, cursorRow < rows, cursorCol >= 0, cursorCol < cols else { return }
         let width = TerminalScreen.scalarWidth(first)
 
         // 组合字符: 合并到前一格 (形成字素簇)

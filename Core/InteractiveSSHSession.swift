@@ -198,15 +198,17 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
         let ch = context.channel
         // 延迟一个事件循环周期, 确保子通道完全激活后再发请求
         ch.eventLoop.execute {
+            // SSH 终端操作码: ISIG=42 ICANON=43 ECHO=45 ECHOE=46 ECHOK=47
+            // IEXTEN=51 ECHOCTL=52 OPOST=55 TTY_OP_ISPEED=140 OSPEED=141
             let modes = SSHTerminalModes([
-                SSHTerminalModes.Opcode(rawValue: 1): SSHTerminalModes.OpcodeValue(rawValue: 1),   // ECHO
-                SSHTerminalModes.Opcode(rawValue: 2): SSHTerminalModes.OpcodeValue(rawValue: 1),   // ECHOE
-                SSHTerminalModes.Opcode(rawValue: 3): SSHTerminalModes.OpcodeValue(rawValue: 1),   // ECHOK
-                SSHTerminalModes.Opcode(rawValue: 10): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ECHOCTL
-                SSHTerminalModes.Opcode(rawValue: 30): SSHTerminalModes.OpcodeValue(rawValue: 0),  // ISIG
-                SSHTerminalModes.Opcode(rawValue: 33): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ICANON
-                SSHTerminalModes.Opcode(rawValue: 37): SSHTerminalModes.OpcodeValue(rawValue: 1),  // IEXTEN
-                SSHTerminalModes.Opcode(rawValue: 1): SSHTerminalModes.OpcodeValue(rawValue: 1),   // OPOST
+                SSHTerminalModes.Opcode(rawValue: 42): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ISIG
+                SSHTerminalModes.Opcode(rawValue: 43): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ICANON
+                SSHTerminalModes.Opcode(rawValue: 45): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ECHO
+                SSHTerminalModes.Opcode(rawValue: 46): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ECHOE
+                SSHTerminalModes.Opcode(rawValue: 47): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ECHOK
+                SSHTerminalModes.Opcode(rawValue: 51): SSHTerminalModes.OpcodeValue(rawValue: 1),  // IEXTEN
+                SSHTerminalModes.Opcode(rawValue: 52): SSHTerminalModes.OpcodeValue(rawValue: 1),  // ECHOCTL
+                SSHTerminalModes.Opcode(rawValue: 55): SSHTerminalModes.OpcodeValue(rawValue: 1),  // OPOST
                 SSHTerminalModes.Opcode(rawValue: 140): SSHTerminalModes.OpcodeValue(rawValue: 38400), // ISPEED
                 SSHTerminalModes.Opcode(rawValue: 141): SSHTerminalModes.OpcodeValue(rawValue: 38400), // OSPEED
             ])
