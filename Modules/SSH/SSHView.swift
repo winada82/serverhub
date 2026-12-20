@@ -88,7 +88,7 @@ struct SSHView: View {
                     if session.isRunning {
                         Button {
                             session.disconnect()
-                            keyboardFocused = false
+                            dismissKeyboard()
                         } label: {
                             Label("断开连接", systemImage: "link.badge.plus")
                         }
