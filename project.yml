@@ -49,8 +49,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: ServerHub
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.2.53"
+        CFBundleVersion: "53"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

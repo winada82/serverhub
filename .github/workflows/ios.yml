@@ -18,6 +18,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set version (auto-increment per build)
+        run: |
+          sed -i '' -E "s/CFBundleShortVersionString: \"[^\"]*\"/CFBundleShortVersionString: \"1.2.${GITHUB_RUN_NUMBER}\"/" project.yml
+          sed -i '' -E "s/CFBundleVersion: \"[0-9]+\"/CFBundleVersion: \"${GITHUB_RUN_NUMBER}\"/" project.yml
+          grep -nE "CFBundleShortVersionString|CFBundleVersion" project.yml
+
       - name: Generate Xcode project
         run: xcodegen generate
 

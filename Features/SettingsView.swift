@@ -46,7 +46,7 @@ struct SettingsView: View {
                 }
 
                 Section("关于") {
-                    LabeledContent("版本", value: "1.2.0")
+                    LabeledContent("版本", value: appVersionText)
                     SignatureRemainingRow()
                 }
             }
@@ -60,6 +60,14 @@ struct SettingsView: View {
                 Text(testMessage ?? "")
             }
         }
+    }
+
+    /// App 版本号 (CI 每次构建自动递增, 读自 bundle)
+    private var appVersionText: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let b = info?["CFBundleVersion"] as? String ?? "1"
+        return "\(v) (\(b))"
     }
 
     private var currentServerRow: some View {
