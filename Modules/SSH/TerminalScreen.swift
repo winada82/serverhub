@@ -880,9 +880,12 @@ final class TerminalScreen {
 
     static func scalarWidth(_ scalar: Unicode.Scalar) -> Int {
         let v = scalar.value
-        // 组合字符 (非零 canonical combining class)
-        if scalar.properties.combiningClass != 0 {
+        // 组合字符 (Mn/Mc/Me 类)
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark:
             return 0
+        default:
+            break
         }
         switch v {
         case 0x0300...0x036F, 0x200B...0x200F, 0x20D0...0x20F0, 0xFE00...0xFE0F,
