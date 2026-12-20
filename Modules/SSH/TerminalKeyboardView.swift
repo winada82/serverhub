@@ -41,14 +41,23 @@ struct TerminalKeyboardView: UIViewRepresentable {
         if tokenChanged {
             context.coordinator.lastToken = focusToken
         }
+        let coordinator = context.coordinator
         if isFocused {
-            if tokenChanged || uiView.window != nil, uiView.window != nil, !uiView.isFirstResponder {
-                DispatchQueue.main.async { [weak uiView] in
-                    uiView?.becomeFirstResponder()
+            if (tokenChanged || !uiView.isFirstResponder), uiView.window != nil {
+                DispatchQueue.main.async {
+                    // 执行时再确认一次: 若期间已被收起则不再抢焦点, 避免键盘弹回
+                    guard coordinator.parent.isFocused,
+                          let field = coordinator.field,
+                          field.window != nil,
+                          !field.isFirstResponder else { return }
+                    field.becomeFirstResponder()
                 }
             }
         } else if uiView.isFirstResponder {
-            uiView.resignFirstResponder()
+            // 延迟到下一个 runloop 收起, 避免被系统更新流程覆盖
+            DispatchQueue.main.async {
+                coordinator.field?.resignFirstResponder()
+            }
         }
     }
 

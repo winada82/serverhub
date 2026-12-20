@@ -33,7 +33,12 @@ struct SSHView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    keyboardFocused.toggle()
+                    if keyboardFocused {
+                        dismissKeyboard()
+                    } else {
+                        keyboardFocused = true
+                        focusToken += 1
+                    }
                 } label: {
                     Image(systemName: "keyboard")
                 }
@@ -257,7 +262,7 @@ struct SSHView: View {
                 }
 
                 keyButton(systemImage: "keyboard.chevron.compact.down") {
-                    keyboardFocused = false
+                    dismissKeyboard()
                 }
             }
             .padding(.horizontal, 12)
@@ -425,6 +430,12 @@ struct SSHView: View {
         }
         UIPasteboard.general.string = text
         toast("已复制屏幕内容")
+    }
+
+    /// 收起键盘: 绑定置 false + 系统级兜底 (让当前第一响应者直接 resign)
+    private func dismissKeyboard() {
+        keyboardFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil)
     }
 
     private func toast(_ message: String) {
