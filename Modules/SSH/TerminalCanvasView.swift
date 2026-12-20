@@ -6,6 +6,9 @@ import UIKit
 struct TerminalMetrics {
     let font: UIFont
     let boldFont: UIFont
+    /// 宽字符 (CJK/emoji) 字体: 字号经过缩放, 使字身恰好占满两格
+    let wideFont: UIFont
+    let wideBoldFont: UIFont
     let cellWidth: CGFloat
     let cellHeight: CGFloat
 
@@ -16,6 +19,14 @@ struct TerminalMetrics {
         let width = ("W" as NSString).size(withAttributes: attrs).width
         cellWidth = max(1, width)
         cellHeight = max(1, font.lineHeight)
+
+        // CJK 不在 SF Mono 字形库内, 会回退到全角字体 (advance ≈ 1em),
+        // 通常不等于等宽格宽的 2 倍, 导致中文与光标错位。
+        // 实测一个汉字的步进宽度, 反推字号让宽字符恰好占满 2*cellWidth。
+        let cjkWidth = ("字" as NSString).size(withAttributes: attrs).width
+        let wideSize = min(max(fontSize * (2 * cellWidth) / max(1, cjkWidth), fontSize * 0.5), fontSize * 3)
+        wideFont = UIFont.monospacedSystemFont(ofSize: wideSize, weight: .regular)
+        wideBoldFont = UIFont.monospacedSystemFont(ofSize: wideSize, weight: .bold)
     }
 }
 
@@ -102,44 +113,69 @@ struct TerminalCanvasView: View {
         let offset = min(screen.scrollOffset, screen.scrollbackCount)
         let sbCount = screen.scrollbackCount
 
+        // 按回看偏移取 (row, col) 单元格
+        func cellAt(row: Int, col: Int) -> TerminalCell {
+            if offset == 0 { return screen.cell(row: row, col: col) }
+            let vr = sbCount - offset + row
+            if vr < sbCount { return screen.scrollbackCell(row: vr, col: col) }
+            return screen.cell(row: vr - sbCount, col: col)
+        }
+
         for row in 0..<visibleRows {
             let y = CGFloat(row) * m.cellHeight
-            // 回看时: 显示行映射到 回看缓冲 / 当前屏幕
-            let virtualRow = offset == 0 ? row : sbCount - offset + row
             var col = 0
             while col < cols {
-                let cell: TerminalCell
-                if offset == 0 {
-                    cell = screen.cell(row: row, col: col)
-                } else if virtualRow < sbCount {
-                    cell = screen.scrollbackCell(row: virtualRow, col: col)
-                } else {
-                    cell = screen.cell(row: virtualRow - sbCount, col: col)
-                }
+                let cell = cellAt(row: row, col: col)
                 if cell.isWideContinuation {
                     col += 1
                     continue
                 }
 
-                // 合并同样式的连续单元格为一个文本 run
+                var fgColor = TerminalPalette.uiColor(for: cell.fg, fallback: defaultFG)
+                var bgColor = TerminalPalette.uiColor(for: cell.bg, fallback: defaultBG)
+                if cell.flags.contains(.inverse) {
+                    swap(&fgColor, &bgColor)
+                }
+                let hasBG = cell.bg != .default || cell.flags.contains(.inverse)
+                let opacity: Double = cell.flags.contains(.faint) ? 0.55 : 1.0
+
+                if cell.isWideStart {
+                    // 宽字符 (CJK/emoji): 单独绘制, 用加宽字体占满两格并垂直居中,
+                    // 避免与窄字符混排时按字体度量漂移导致光标错位
+                    let x = CGFloat(col) * m.cellWidth
+                    let w = 2 * m.cellWidth
+                    if hasBG {
+                        context.fill(Path(CGRect(x: x, y: y, width: w, height: m.cellHeight)), with: .color(Color(bgColor)))
+                    }
+                    if !cell.flags.contains(.hidden), cell.character != " " {
+                        let wfont = cell.flags.contains(.bold) ? m.wideBoldFont : m.wideFont
+                        let text = Text(String(cell.character))
+                            .font(Font(wfont))
+                            .foregroundColor(Color(fgColor).opacity(opacity))
+                        context.draw(text, at: CGPoint(x: x + m.cellWidth, y: y + m.cellHeight / 2), anchor: UnitPoint(x: 0.5, y: 0.5))
+                    }
+                    if cell.flags.contains(.underline) {
+                        var path = Path()
+                        path.move(to: CGPoint(x: x, y: y + m.cellHeight - 1))
+                        path.addLine(to: CGPoint(x: x + w, y: y + m.cellHeight - 1))
+                        context.stroke(path, with: .color(Color(fgColor)), lineWidth: 1)
+                    }
+                    col += 2
+                    continue
+                }
+
+                // 窄字符: 合并连续同样式的窄字符为一个 run (每个恰好一格, 不漂移)
                 var runText = String(cell.character)
                 var runEnd = col + 1
                 var runCol = col + 1
                 while runCol < cols {
-                    let next: TerminalCell
-                    if offset == 0 {
-                        next = screen.cell(row: row, col: runCol)
-                    } else if virtualRow < sbCount {
-                        next = screen.scrollbackCell(row: virtualRow, col: runCol)
-                    } else {
-                        next = screen.cell(row: virtualRow - sbCount, col: runCol)
-                    }
+                    let next = cellAt(row: row, col: runCol)
                     if next.isWideContinuation {
-                        runText.append(" ")
                         runEnd += 1
                         runCol += 1
                         continue
                     }
+                    if next.isWideStart { break }
                     if next.fg == cell.fg && next.bg == cell.bg && next.flags == cell.flags {
                         runText.append(next.character)
                         runEnd += 1
@@ -151,30 +187,16 @@ struct TerminalCanvasView: View {
 
                 let x = CGFloat(col) * m.cellWidth
                 let runWidth = CGFloat(runEnd - col) * m.cellWidth
-                let cellRect = CGRect(x: x, y: y, width: runWidth, height: m.cellHeight)
-
-                var fgColor = TerminalPalette.uiColor(for: cell.fg, fallback: defaultFG)
-                var bgColor = TerminalPalette.uiColor(for: cell.bg, fallback: defaultBG)
-                if cell.flags.contains(.inverse) {
-                    swap(&fgColor, &bgColor)
+                if hasBG {
+                    context.fill(Path(CGRect(x: x, y: y, width: runWidth, height: m.cellHeight)), with: .color(Color(bgColor)))
                 }
-
-                // 背景 (非默认色才画)
-                if cell.bg != .default || cell.flags.contains(.inverse) {
-                    context.fill(Path(cellRect), with: .color(Color(bgColor)))
-                }
-
-                // 文字
                 if !cell.flags.contains(.hidden) {
                     let font = cell.flags.contains(.bold) ? m.boldFont : m.font
-                    let opacity: Double = cell.flags.contains(.faint) ? 0.55 : 1.0
                     let text = Text(runText)
                         .font(Font(font))
                         .foregroundColor(Color(fgColor).opacity(opacity))
                     context.draw(text, at: CGPoint(x: x, y: y), anchor: .topLeading)
                 }
-
-                // 下划线
                 if cell.flags.contains(.underline) {
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: y + m.cellHeight - 1))
@@ -182,7 +204,7 @@ struct TerminalCanvasView: View {
                     context.stroke(path, with: .color(Color(fgColor)), lineWidth: 1)
                 }
 
-                col = runEnd
+                col = runCol
             }
         }
 
