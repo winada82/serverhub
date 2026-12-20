@@ -137,16 +137,24 @@ final class DirectSSHClient {
     // MARK: 包装命令: 保持 cwd, 并回传当前目录
 
     static func wrappedScript(command: String, cwd: String?) -> String {
-        let cdPrefix: String
+        let cdLine: String
         if let cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let escaped = cwd.replacingOccurrences(of: "'", with: "'\\''")
-            cdPrefix = "cd -- '\(escaped)' && "
+            cdLine = "cd -- '\(escaped)'"
         } else {
-            cdPrefix = "cd -- \"$HOME\" && "
+            cdLine = "cd -- \"$HOME\""
         }
-        let script = "\(cdPrefix){ \(command) }; __sh=$?; printf '\\n__SERVERHUB_CWD__:%s\\n' \"$PWD\"; exit $__sh"
-        // 线路命令只含安全字符 ([A-Za-z0-9+/=] 加 echo/管道/base64/bash),
-        // 避免命令中的特殊字符 (' " \ { } $ % ;) 在 NIOSSH 路径上被截断或损坏
+        // 多行脚本: 避开 bash 的 `{ }` 分组语法 (bash 要求 `}` 前必须有 `;`, 而命令以 `;`
+        // 结尾时又会变成 `;;` 报错)。每行是独立命令, `$?` 正确捕获命令退出码,
+        // 且命令内的 cwd 变化会反映到 marker (同一 shell, 非子 shell)。
+        let script = [
+            cdLine,
+            command,
+            "__sh=$?",
+            "printf '\\n__SERVERHUB_CWD__:%s\\n' \"$PWD\"",
+            "exit $__sh",
+        ].joined(separator: "\n")
+        // 线路命令只含安全字符 ([A-Za-z0-9+/=] 加 echo/管道/base64/bash)
         let payload = Data(script.utf8).base64EncodedString()
         return "echo \(payload) | base64 -d | bash"
     }
@@ -384,6 +392,14 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
     init(command: String, resultPromise: EventLoopPromise<DirectSSHExecResult>) {
         self.command = command
         self.resultPromise = resultPromise
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        // 对齐 Apple 参考实现: 允许远端半关闭, 避免服务器发送 EOF 时通道被立即完全关闭,
+        // 导致已缓冲的 stdout 数据丢失
+        context.channel.setOption(ChannelOptions.allowRemoteHalfClosure, value: true).whenFailure { error in
+            context.fireErrorCaught(error)
+        }
     }
 
     func channelActive(context: ChannelHandlerContext) {
