@@ -102,7 +102,7 @@ struct TerminalKeyboardView: UIViewRepresentable {
             }
             DispatchQueue.main.async { [weak textField] in
                 guard let textField else { return }
-                moveCursorToEnd(textField)
+                self.moveCursorToEnd(textField)
             }
             return false // 输入框保持哨兵字符, 由终端回显负责显示
         }
@@ -114,7 +114,7 @@ struct TerminalKeyboardView: UIViewRepresentable {
 
         /// 光标保持在末尾 (哨兵字符之后), 确保下一次退格命中删除路径
         private func moveCursorToEnd(_ textField: UITextField) {
-            guard let doc = textField.beginningOfDocument else { return }
+            let doc = textField.beginningOfDocument
             let length = (textField.text ?? "").utf16.count
             guard let end = textField.position(from: doc, offset: length) else { return }
             textField.selectedTextRange = textField.textRange(from: end, to: end)
