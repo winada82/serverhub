@@ -42,10 +42,10 @@ struct TerminalCanvasView: View {
                     let blinkOn = Int(timeline.date.timeIntervalSince1970 / 0.5) % 2 == 0
                     render(context: &context, size: size, blinkOn: blinkOn)
                 }
-                .onChange(of: geo.size) { newSize in
+                .onChange(of: geo.size) { _, newSize in
                     handleResize(newSize)
                 }
-                .onChange(of: fontSize) { _ in
+                .onChange(of: fontSize) { _, _ in
                     metrics = TerminalMetrics(fontSize: fontSize)
                     handleResize(geo.size)
                 }
@@ -174,7 +174,7 @@ struct TerminalCanvasView: View {
                         .foregroundColor(Color(defaultBG))
                     context.draw(text, at: CGPoint(x: cx, y: cy), anchor: .topLeading)
                 } else {
-                    context.fill(Path(cursorRect), with: .color(Color(cursorColor).withAlphaComponent(0.85)))
+                    context.fill(Path(cursorRect), with: .color(Color(cursorColor).opacity(0.85)))
                 }
             }
         }

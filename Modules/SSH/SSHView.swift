@@ -83,7 +83,7 @@ struct SSHView: View {
                     } else {
                         Button {
                             Task {
-                                await session.reconnect()
+                                session.reconnect()
                             }
                         } label: {
                             Label("重新连接", systemImage: "arrow.clockwise")

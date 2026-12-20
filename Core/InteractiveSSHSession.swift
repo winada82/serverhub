@@ -30,7 +30,7 @@ final class InteractiveSSHSession {
     /// 远程输出 (stdout+stderr 合并), 主线程回调
     var onData: ((Data) -> Void)?
     /// 进程退出状态, 主线程回调
-    var onExit: ((Int32) -> Void)?
+    var onExit: ((Int) -> Void)?
     /// 连接断开, 主线程回调
     var onDisconnect: (() -> Void)?
 
@@ -124,7 +124,7 @@ final class InteractiveSSHSession {
     /// 发送 stdin 字节 (键盘输入)
     func send(_ data: Data) {
         guard !data.isEmpty, let child = childChannel, child.isActive else { return }
-        var buffer = ByteBuffer(bytes: data)
+        let buffer = ByteBuffer(bytes: data)
         child.write(SSHChannelData(type: .channel, data: .byteBuffer(buffer)), promise: nil)
         child.flush()
     }
@@ -163,7 +163,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
     private let rows: Int
     private let readyPromise: EventLoopPromise<Void>
     private let onOutput: (Data) -> Void
-    private let onExit: (Int32) -> Void
+    private let onExit: (Int) -> Void
     private let onReply: (Data) -> Void
     private let onInactive: () -> Void
 
@@ -176,7 +176,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
         rows: Int,
         readyPromise: EventLoopPromise<Void>,
         onOutput: @escaping (Data) -> Void,
-        onExit: @escaping (Int32) -> Void,
+        onExit: @escaping (Int) -> Void,
         onReply: @escaping (Data) -> Void,
         onInactive: @escaping () -> Void
     ) {
@@ -227,7 +227,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         // pty-req 成功 -> 发送 shell 请求
-        if event is SSHChannelRequestEvent.ChannelSuccessEvent {
+        if event is ChannelSuccessEvent {
             if !shellRequested {
                 shellRequested = true
                 context.channel.triggerUserOutboundEvent(
@@ -239,7 +239,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
             return
         }
         // pty-req 失败
-        if event is SSHChannelRequestEvent.ChannelFailureEvent {
+        if event is ChannelFailureEvent {
             if !shellRequested {
                 resolveFailure(InteractiveSSHSession.SessionError.ptyRejected)
             }

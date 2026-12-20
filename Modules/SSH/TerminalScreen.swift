@@ -390,7 +390,7 @@ final class TerminalScreen {
         case 0x3C...0x3E: // < = >
             break
         case 0x20...0x2F: // 中间字节
-            if let ch = Unicode.Scalar(b) { intermediates.append(Character(ch)) }
+            intermediates.append(Character(Unicode.Scalar(b)))
         case 0x40...0x7E: // 终结字节
             if hasParam { params.append(paramCurrent) }
             dispatchCSI(final: b)
@@ -821,8 +821,11 @@ final class TerminalScreen {
             if cursorCol > 0 {
                 let idx = cursorCol - 1
                 var prev = grid[cursorRow][idx]
-                prev.character.formMerge(with: ch)
-                grid[cursorRow][idx] = prev
+                let merged = String(prev.character) + String(ch)
+                if let mergedChar = merged.first {
+                    prev.character = mergedChar
+                    grid[cursorRow][idx] = prev
+                }
             }
             return
         }
@@ -877,12 +880,9 @@ final class TerminalScreen {
 
     static func scalarWidth(_ scalar: Unicode.Scalar) -> Int {
         let v = scalar.value
-        // 组合/零宽
-        switch scalar.properties.generalCategory {
-        case .nonSpacingMark, .spacingCombiningMark, .enclosingMark:
+        // 组合字符 (非零 canonical combining class)
+        if scalar.properties.combiningClass != 0 {
             return 0
-        default:
-            break
         }
         switch v {
         case 0x0300...0x036F, 0x200B...0x200F, 0x20D0...0x20F0, 0xFE00...0xFE0F,

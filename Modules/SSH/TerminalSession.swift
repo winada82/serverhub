@@ -98,7 +98,7 @@ final class TerminalSession: ObservableObject {
         statusText = "已断开"
     }
 
-    private func handleExit(_ code: Int32) {
+    private func handleExit(_ code: Int) {
         lastExitCode = Int(code)
         isRunning = false
         statusText = code == 0 ? "会话已结束" : "会话结束 (退出码 \(code))"

@@ -25,7 +25,7 @@ struct TerminalKeyboardView: UIViewRepresentable {
         field.spellCheckingType = .no
         field.autocapitalizationType = .none
         field.keyboardAppearance = .dark
-        field.returnKeyType = .return
+        field.returnKeyType = .default
         field.textContentType = .none
         field.tintColor = .clear
         field.backgroundColor = .clear
