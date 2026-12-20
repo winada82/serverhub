@@ -1,41 +1,31 @@
 import SwiftUI
 import UIKit
 
-/// 模块: SSH 终端 (通过 Agent 在服务器上执行命令)
-/// 参考 Termius: 持久会话状态、命令历史、自定义命令片段、键盘快捷栏、输出复制/分享、字号调节
+/// 模块: SSH 终端 (PTY 交互式会话)
+/// 支持 codex / vim / top / htop 等交互式 TUI 程序。
+/// 参考 Termius: 持久会话、命令历史、自定义片段、特殊键工具栏、字号调节、输出复制。
 struct SSHView: View {
     /// 独立 SSH 主机 (来自 SSH 模块自己的主机列表, 与监控服务器无关)
     let host: SSHHostConfig
+    @StateObject private var session = TerminalSession()
     @StateObject private var ssh = SSHStore()
 
-    init(host: SSHHostConfig) {
-        self.host = host
-    }
-
-    @State private var input = ""
-    @FocusState private var inputFocused: Bool
-    @State private var historyDraft = ""
-    @State private var historyIndex: Int?
-
+    @State private var keyboardFocused = false
+    @State private var ctrlSticky = false
     @State private var showHistory = false
     @State private var showSnippets = false
     @State private var showClearConfirm = false
     @State private var toastMessage: String?
 
     private let terminalBackground = Color(red: 0.055, green: 0.062, blue: 0.075)
-    private let terminalOutputColor = Color(white: 0.92)
 
     var body: some View {
         VStack(spacing: 0) {
             connectionHeader
-            transcript
+            terminalArea
+            specialKeyBar
             snippetBar
-            inputBar
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if inputFocused {
-                shortcutBar
-            }
+            hiddenKeyboard
         }
         .navigationTitle("SSH 终端")
         .navigationBarTitleDisplayMode(.inline)
@@ -57,13 +47,21 @@ struct SSHView: View {
 
                 Menu {
                     Button {
-                        copyTranscript()
+                        copyScreen()
                     } label: {
-                        Label("复制终端输出", systemImage: "doc.on.doc")
+                        Label("复制屏幕内容", systemImage: "doc.on.doc")
                     }
 
-                    ShareLink(item: ssh.transcript()) {
-                        Label("分享终端输出", systemImage: "square.and.arrow.up")
+                    ShareLink(item: session.copyScreen()) {
+                        Label("分享屏幕内容", systemImage: "square.and.arrow.up")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        showClearConfirm = true
+                    } label: {
+                        Label("清屏", systemImage: "trash")
                     }
 
                     Divider()
@@ -74,10 +72,21 @@ struct SSHView: View {
 
                     Divider()
 
-                    Button(role: .destructive) {
-                        showClearConfirm = true
-                    } label: {
-                        Label("清空终端记录", systemImage: "trash")
+                    if session.isRunning {
+                        Button {
+                            session.disconnect()
+                            keyboardFocused = false
+                        } label: {
+                            Label("断开连接", systemImage: "link.badge.plus")
+                        }
+                    } else {
+                        Button {
+                            Task {
+                                await session.reconnect()
+                            }
+                        } label: {
+                            Label("重新连接", systemImage: "arrow.clockwise")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -85,24 +94,23 @@ struct SSHView: View {
             }
         }
         .sheet(isPresented: $showHistory) {
-            SSHHistoryView(input: $input, inputFocused: Binding(
-                get: { inputFocused },
-                set: { inputFocused = $0 }
-            ))
+            SSHHistoryView { command in
+                runCommand(command)
+            }
             .environmentObject(ssh)
         }
         .sheet(isPresented: $showSnippets) {
             SnippetManagerView()
                 .environmentObject(ssh)
         }
-        .confirmationDialog("清空终端记录？", isPresented: $showClearConfirm, titleVisibility: .visible) {
-            Button("清空", role: .destructive) {
-                ssh.clear()
-                toast("已清空终端输出")
+        .confirmationDialog("清空屏幕？", isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button("清屏", role: .destructive) {
+                session.clearScreen()
+                toast("屏幕已清空")
             }
             Button("取消", role: .cancel) { }
         } message: {
-            Text("只清空当前终端输出，命令历史和自定义片段会保留。")
+            Text("只清空当前屏幕内容，命令历史和片段会保留。")
         }
         .overlay(alignment: .bottom) {
             if let toastMessage {
@@ -118,6 +126,18 @@ struct SSHView: View {
         .animation(.spring(duration: 0.28), value: toastMessage)
         .onAppear {
             SSHHostStore.shared.touch(host.id)
+            session.onCommand = { command in
+                ssh.pushHistory(command)
+            }
+        }
+        .task {
+            if !session.isRunning {
+                await session.connect(
+                    to: host,
+                    cols: session.screen.cols,
+                    rows: session.screen.rows
+                )
+            }
         }
         .background(Color(.systemGroupedBackground))
     }
@@ -125,19 +145,16 @@ struct SSHView: View {
     // MARK: 会话状态栏
 
     private var connectionHeader: some View {
-        let configured = !host.trimmedHost.isEmpty
-        let address = configured ? host.addressText : "未配置地址"
-
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Circle()
-                .fill(configured ? Color.green : Color.orange)
+                .fill(session.isRunning ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(configured ? "SSH 直连终端" : "地址未配置")
+                Text(host.name.isEmpty ? "SSH 交互式终端" : host.name)
                     .font(.caption.bold())
-                    .foregroundStyle(configured ? Color.primary : Color.orange)
-                Text(address)
+                    .foregroundStyle(.primary)
+                Text(host.addressText)
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -146,13 +163,15 @@ struct SSHView: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text("持久 Bash 会话")
+                Text(session.statusText)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(ssh.cwd ?? "/root")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.green)
-                    .lineLimit(1)
+                    .foregroundStyle(session.isRunning ? Color.green : Color.secondary)
+                if let title = session.remoteTitle, !title.isEmpty {
+                    Text(title)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.cyan)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -161,112 +180,100 @@ struct SSHView: View {
         .background(.ultraThinMaterial)
     }
 
-    // MARK: 终端输出
+    // MARK: 终端区域
 
-    private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 7) {
-                    if ssh.lines.isEmpty {
-                        emptyState
-                            .padding(.top, 36)
-                    }
-
-                    ForEach(ssh.lines) { line in
-                        transcriptRow(line)
-                    }
-
-                    if ssh.isRunning {
-                        HStack(spacing: 7) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("执行中…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 2)
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var terminalArea: some View {
+        TerminalCanvasView(session: session, fontSize: ssh.fontSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                keyboardFocused = true
             }
-            .background(terminalBackground)
-            .scrollIndicators(.automatic)
-            .onChange(of: ssh.lines.count) {
-                if let last = ssh.lines.last {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
-        }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "terminal")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.green.opacity(0.8))
-            Text("SSH 会话已就绪")
-                .font(.subheadline.bold())
-                .foregroundStyle(.white)
-            Text("通过 SSH 直连服务器执行命令\n支持命令历史、常用片段和键盘快捷键")
-                .font(.caption)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+    // MARK: Termius 风格特殊键工具栏
+
+    private var specialKeyBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                keyButton("ESC") {
+                    session.sendText("\u{1B}")
+                }
+                keyButton("TAB") {
+                    session.sendText("\u{9}")
+                }
+                keyButton("^", active: ctrlSticky) {
+                    ctrlSticky.toggle()
+                    if ctrlSticky { toast("Ctrl 已激活，按下一个键组合发送") }
+                }
+                keyButton(systemImage: "chevron.left") {
+                    session.send(session.screen.arrowSequence(4))
+                }
+                keyButton(systemImage: "chevron.up") {
+                    session.send(session.screen.arrowSequence(1))
+                }
+                keyButton(systemImage: "chevron.down") {
+                    session.send(session.screen.arrowSequence(2))
+                }
+                keyButton(systemImage: "chevron.right") {
+                    session.send(session.screen.arrowSequence(3))
+                }
+                keyButton(systemImage: "delete.left") {
+                    session.sendText("\u{7F}")
+                }
+                keyButton("粘贴") {
+                    pasteFromClipboard()
+                }
+
+                ForEach(["/", "-", "|", "~", "$", ":", ";", "=", ".", "_", "'", "\"", "\\"], id: \.self) { symbol in
+                    keyButton(symbol) {
+                        handleKeyboardText(symbol)
+                    }
+                }
+
+                keyButton(systemImage: "keyboard.chevron.compact.down") {
+                    keyboardFocused = false
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
+        .frame(height: 46)
         .frame(maxWidth: .infinity)
+        .background(terminalBackground)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+        }
     }
 
-    private func transcriptRow(_ line: SSHStore.Line) -> some View {
-        Group {
-            switch line.kind {
-            case .input:
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text("$")
-                        .font(.system(size: ssh.fontSize, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.green)
-                    Text(line.text)
-                        .font(.system(size: ssh.fontSize, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .textSelection(.enabled)
-                }
-
-            case .output:
-                Text(line.text)
-                    .font(.system(size: ssh.fontSize, design: .monospaced))
-                    .foregroundStyle(terminalOutputColor)
-                    .textSelection(.enabled)
-
-            case .stderr:
-                Text(line.text)
-                    .font(.system(size: ssh.fontSize, design: .monospaced))
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-
-            case .meta:
-                let ok = (line.exitCode ?? 0) == 0
-                HStack(spacing: 5) {
-                    Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                    Text(ssh.metaText(for: line))
-                        .font(.caption2)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(ok ? Color.green.opacity(0.78) : Color.orange)
-
-            case .system:
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(.caption)
-                    Text(ssh.metaText(for: line))
-                        .font(.caption)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(.cyan.opacity(0.85))
-            }
+    private func keyButton(_ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(active ? Color.black : Color.white.opacity(0.92))
+                .frame(minWidth: 42, minHeight: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(active ? Color.green : Color.white.opacity(0.10))
+                )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+    }
+
+    private func keyButton(systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.92))
+                .frame(minWidth: 42, minHeight: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.10))
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: 常用片段
@@ -285,7 +292,7 @@ struct SSHView: View {
 
                 ForEach(ssh.snippets.prefix(14)) { snippet in
                     Button {
-                        submit(snippet.command)
+                        runCommand(snippet.command)
                     } label: {
                         Text(snippet.name)
                             .font(.caption)
@@ -295,10 +302,10 @@ struct SSHView: View {
                     }
                     .contextMenu {
                         Button {
-                            input = snippet.command
-                            inputFocused = true
+                            UIPasteboard.general.string = snippet.command
+                            toast("片段已复制")
                         } label: {
-                            Label("填入输入框", systemImage: "text.cursor")
+                            Label("复制命令", systemImage: "doc.on.doc")
                         }
                         Button {
                             showSnippets = true
@@ -314,181 +321,84 @@ struct SSHView: View {
         .background(.ultraThinMaterial)
     }
 
-    // MARK: 命令输入
+    // MARK: 隐藏键盘输入
 
-    private var inputBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                inputFocused.toggle()
-            } label: {
-                Image(systemName: "keyboard")
-                    .font(.title3)
-                    .foregroundStyle(inputFocused ? .green : .secondary)
+    private var hiddenKeyboard: some View {
+        TerminalKeyboardView(
+            isFocused: $keyboardFocused,
+            onText: handleKeyboardText,
+            onReturn: {
+                session.sendText("\r")
+                session.noteTyped("\r")
             }
-            .accessibilityLabel(inputFocused ? "隐藏快捷键" : "显示快捷键")
-
-            TextField("输入命令，回车执行", text: $input)
-                .font(.system(.subheadline, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
-                .focused($inputFocused)
-                .submitLabel(.go)
-                .onSubmit { submit(input) }
-
-            Button {
-                submit(input)
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.green)
-            }
-            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty || ssh.isRunning)
-        }
-        .padding(12)
-        .background(.ultraThinMaterial)
-    }
-
-    // MARK: Termius 风格键盘快捷栏
-
-    private var shortcutBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                keyButton("ESC") {
-                    input = ""
-                }
-                keyButton("Tab") {
-                    tabPressed()
-                }
-                keyButton(systemImage: "chevron.up") {
-                    historyUp()
-                }
-                keyButton(systemImage: "chevron.down") {
-                    historyDown()
-                }
-
-                keyButton("粘贴") {
-                    pasteFromClipboard()
-                }
-
-                ForEach(["/", "-", "|", "~", "$", ":", ";", "=", ".", "_", "'", "\"", "\\"], id: \.self) { symbol in
-                    keyButton(symbol) {
-                        input += symbol
-                    }
-                }
-
-                keyButton(systemImage: "delete.left") {
-                    if !input.isEmpty { input.removeLast() }
-                }
-                keyButton(systemImage: "keyboard.chevron.compact.down") {
-                    inputFocused = false
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .frame(height: 46)
-        .frame(maxWidth: .infinity)
-        .background(terminalBackground)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(0.08))
-                .frame(height: 0.5)
-        }
-    }
-
-    private func keyButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(minWidth: 42, minHeight: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.10)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func keyButton(systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(minWidth: 42, minHeight: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.10)))
-        }
-        .buttonStyle(.plain)
+        )
+        .frame(width: 1, height: 1)
+        .opacity(0.02)
     }
 
     // MARK: 交互
 
-    private func submit(_ command: String) {
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard !ssh.isRunning else {
-            toast("上一条命令执行中，请稍候")
+    /// 键盘字符输入 (含 Ctrl 组合处理)
+    private func handleKeyboardText(_ text: String) {
+        if ctrlSticky {
+            ctrlSticky = false
+            for ch in text {
+                session.send(Data([Self.controlCode(ch)]))
+            }
             return
         }
-        input = ""
-        historyDraft = ""
-        historyIndex = nil
-        ssh.run(host: host, command: trimmed)
+        session.sendText(text)
+        session.noteTyped(text)
     }
 
-    private func tabPressed() {
-        if let completed = ssh.completeCommand(input) {
-            input = completed
-        } else {
-            input += "\t"
+    /// Ctrl + 字符 -> 控制码
+    private static func controlCode(_ ch: Character) -> UInt8 {
+        guard let scalar = ch.unicodeScalars.first else { return 0 }
+        let v = scalar.value
+        switch v {
+        case 97...122: return UInt8(v - 96)   // a-z -> 0x01-0x1A
+        case 65...90: return UInt8(v - 64)    // A-Z -> 0x01-0x1A
+        case 32, 64: return 0                 // 空格 / @ -> NUL
+        case 91...96: return UInt8(v - 64)    // [ \ ] ^ _ ` -> 0x1B-0x20
+        default: return UInt8(v & 0x1F)
         }
-        inputFocused = true
+    }
+
+    /// 发送命令并回车 (片段/历史)
+    private func runCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        session.sendText(trimmed + "\r")
+        session.noteTyped(trimmed + "\r")
+        keyboardFocused = true
     }
 
     private func pasteFromClipboard() {
-        guard let text = UIPasteboard.general.string else { return }
-        let clean = text.replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: "")
-        input += clean
-        inputFocused = true
-        toast("已从剪贴板粘贴")
-    }
-
-    private func historyUp() {
-        guard !ssh.history.isEmpty else { return }
-        let nextIndex: Int
-        if let current = historyIndex {
-            guard current > 0 else { return }
-            nextIndex = current - 1
-        } else {
-            historyDraft = input
-            nextIndex = ssh.history.count - 1
-        }
-        historyIndex = nextIndex
-        input = ssh.history[nextIndex]
-        inputFocused = true
-    }
-
-    private func historyDown() {
-        guard let current = historyIndex else { return }
-        if current < ssh.history.count - 1 {
-            let nextIndex = current + 1
-            historyIndex = nextIndex
-            input = ssh.history[nextIndex]
-        } else {
-            historyIndex = nil
-            input = historyDraft
-            historyDraft = ""
-        }
-        inputFocused = true
-    }
-
-    private func copyTranscript() {
-        guard !ssh.lines.isEmpty else {
-            toast("终端暂无输出")
+        guard let text = UIPasteboard.general.string else {
+            toast("剪贴板为空")
             return
         }
-        UIPasteboard.general.string = ssh.transcript()
-        toast("已复制终端输出")
+        // 统一换行为 \r, 并按括号粘贴模式包装
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n", with: "\r")
+        if session.screen.bracketedPaste {
+            session.sendText("\u{1B}[200~" + normalized + "\u{1B}[201~")
+        } else {
+            session.sendText(normalized)
+        }
+        session.noteTyped(normalized)
+        toast("已粘贴")
+    }
+
+    private func copyScreen() {
+        let text = session.copyScreen()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            toast("屏幕暂无内容")
+            return
+        }
+        UIPasteboard.general.string = text
+        toast("已复制屏幕内容")
     }
 
     private func toast(_ message: String) {
@@ -508,8 +418,7 @@ private struct SSHHistoryView: View {
     @EnvironmentObject var ssh: SSHStore
     @Environment(\.dismiss) private var dismiss
 
-    @Binding var input: String
-    @Binding var inputFocused: Bool
+    var onSelect: (String) -> Void
     @State private var query = ""
 
     private var visibleHistory: [String] {
@@ -525,8 +434,7 @@ private struct SSHHistoryView: View {
                 Section {
                     ForEach(visibleHistory, id: \.self) { command in
                         Button {
-                            input = command
-                            inputFocused = true
+                            onSelect(command)
                             dismiss()
                         } label: {
                             HStack(spacing: 10) {
@@ -552,7 +460,7 @@ private struct SSHHistoryView: View {
                 } header: {
                     Text("最近命令")
                 } footer: {
-                    Text("点击命令会填入输入框，可修改后再次执行；最多保留 200 条。")
+                    Text("点击命令会直接发送到终端执行；最多保留 200 条。")
                 }
             }
             .navigationTitle("命令历史")
@@ -701,7 +609,7 @@ private struct SnippetEditView: View {
                 if existing?.isBuiltin == true {
                     Text("内置片段不能直接修改，保存后会生成一份可自定义的副本。")
                 } else {
-                    Text("片段会保存在本机，点击模块页的片段按钮即可快速执行。")
+                    Text("片段会保存在本机，点击终端页的片段按钮即可快速执行。")
                 }
             }
         }

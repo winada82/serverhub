@@ -214,6 +214,13 @@ final class SSHStore: ObservableObject {
         saveHistory()
     }
 
+    /// 记录一条命令 (终端交互式输入回车时调用)
+    func pushHistory(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        recordHistory(trimmed)
+    }
+
     func removeHistory(at offsets: IndexSet) {
         history.remove(atOffsets: offsets)
         saveHistory()
