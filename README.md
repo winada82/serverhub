@@ -96,6 +96,33 @@ git push -u origin main
 
 新增模块的建议做法：在 `agent/` 加接口 + 在 `Modules/` 加新目录 + 在 `ModulesView` 注册。
 
+## 七、本机 Swift 工具链（Linux，仅限服务端 / 命令行 Swift）
+
+本机（Ubuntu 26.04 x86_64）已通过 apt 安装开源 Swift 工具链 `swiftlang 6.1.3`（Ubuntu universe 源，等同 swift.org 的 Linux 版）：
+
+```bash
+sudo apt-get install -y swiftlang
+```
+
+注意 Ubuntu 打包时漏建了 `swift`、`swift-package`、`swift-test` 等软链（只给了 `swiftc`/`swift-build`/`swift-run`），已手工补齐：
+
+```bash
+cd /usr/bin && for b in swift swift-package swift-test swift-format swift-symbolgraph-extract swift-plugin-server sourcekit-lsp docc; do \
+  [ -e "$b" ] || ln -s ../libexec/swift/bin/$b $b; done
+```
+
+**能做**：编译运行跨平台 Swift 代码（Foundation + swift-nio / swift-nio-ssh / swift-crypto 均可用），例如 `tools/sshprobe` 探针：
+
+```bash
+cd tools/sshprobe
+swift build              # 首次约 1~2 分钟，拉依赖 + 编译，.build 约 400MB
+swift run sshprobe       # 或直接执行 .build/debug/sshprobe
+```
+
+**不能做**：没有 Xcode / iOS SDK / 模拟器，所以不能 `xcodegen` + `xcodebuild` 编译 App、打不出 `.ipa`（SwiftUI 源码直接 typecheck 会报 `no such module 'SwiftUI'`）。iOS 应用构建仍然走 GitHub Actions 的 macOS runner。
+
+已实测：`swift --version` → 6.1.3；`hello.swift` 编译运行正常；`tools/sshprobe` 在 Linux 上编译通过并对 `fuxina.com:18622` 跑通 A/B/C/D 四组 exec 探针（含 cwd 跟踪），仅剩 Swift 6 并发 `Sendable` 警告（Swift 5 语言模式下不报错）。
+
 ## 备注
 
 - 以后如果有 Mac：`brew install xcodegen && xcodegen generate && open ServerHub.xcodeproj` 即可本地开发调试

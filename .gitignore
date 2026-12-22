@@ -8,6 +8,10 @@ DerivedData/
 # macOS
 .DS_Store
 
+# SwiftPM (Linux / macOS 本地构建 tools/sshprobe 产生)
+tools/**/.build/
+tools/**/.swiftpm/
+
 # Python agent
 agent/__pycache__/
 
