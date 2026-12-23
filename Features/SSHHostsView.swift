@@ -351,7 +351,7 @@ struct SSHHostEditorView: View {
     var body: some View {
         Form {
             Section("主机") {
-                TextField("名称 (例如 fuxina.com)", text: $draft.name)
+                TextField("名称 (例如 家里 NAS)", text: $draft.name)
                 TextField("地址 (IP 或域名)", text: $draft.host)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -400,7 +400,7 @@ struct SSHHostEditorView: View {
                         .foregroundStyle(testMessage.contains("成功") ? .green : .orange)
                 }
             } footer: {
-                Text("主机信息只保存在本机，与监控服务器 (Agent) 完全独立。外网访问时端口可能与内网不同，例如 fuxina.com 的 SSH 走 18622 端口。")
+                Text("主机信息只保存在本机，与监控服务器 (Agent) 完全独立。外网访问时端口可能与内网不同，请按 NAT 映射后的实际端口填写。")
             }
 
             Section("分组与备注") {

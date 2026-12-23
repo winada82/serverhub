@@ -284,7 +284,7 @@ struct QBSettingsView: View {
         NavigationStack {
             Form {
                 Section("连接") {
-                    TextField("网址 (如 nasss.cn 或 https://nasss.cn:8085)", text: $host)
+                    TextField("网址 (如 example.com 或 https://example.com:8085)", text: $host)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

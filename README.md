@@ -121,7 +121,7 @@ swift run sshprobe       # 或直接执行 .build/debug/sshprobe
 
 **不能做**：没有 Xcode / iOS SDK / 模拟器，所以不能 `xcodegen` + `xcodebuild` 编译 App、打不出 `.ipa`（SwiftUI 源码直接 typecheck 会报 `no such module 'SwiftUI'`）。iOS 应用构建仍然走 GitHub Actions 的 macOS runner。
 
-已实测：`swift --version` → 6.1.3；`hello.swift` 编译运行正常；`tools/sshprobe` 在 Linux 上编译通过并对 `fuxina.com:18622` 跑通 A/B/C/D 四组 exec 探针（含 cwd 跟踪），仅剩 Swift 6 并发 `Sendable` 警告（Swift 5 语言模式下不报错）。
+已实测：`swift --version` → 6.1.3；`hello.swift` 编译运行正常；`tools/sshprobe` 在 Linux 上编译通过，连接信息通过环境变量提供（`SSH_PROBE_HOST` / `SSH_PROBE_USER` / `SSH_PROBE_PASSWORD` 等，禁止硬编码进源码），跑通 A/B/C 三组 exec 探针（含 cwd 跟踪），仅剩 Swift 6 并发 `Sendable` 警告（Swift 5 语言模式下不报错）。
 
 ## 备注
 
