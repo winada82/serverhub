@@ -12,6 +12,23 @@ struct SSHConnectionInfo: Equatable {
     var username: String
     var password: String
     var privateKey: String = ""
+    var pinnedHostKeys: [String: String] = [:]
+
+    init(
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        privateKey: String = "",
+        pinnedHostKeys: [String: String] = [:]
+    ) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.privateKey = privateKey
+        self.pinnedHostKeys = pinnedHostKeys
+    }
 }
 
 struct DirectSSHExecResult {
@@ -42,96 +59,110 @@ enum DirectSSHError: LocalizedError {
 }
 
 final class DirectSSHClient {
-    private let group: MultiThreadedEventLoopGroup
     private let info: SSHConnectionInfo
+    private let manager: SSHConnectionManager
+    private let lock = NSLock()
+    private var lease: SSHConnectionLease?
 
-    private var channel: Channel?
-    private var sshHandler: NIOSSHHandler?
-
-    init(info: SSHConnectionInfo) {
+    init(info: SSHConnectionInfo, manager: SSHConnectionManager = .shared) {
         self.info = info
-        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        self.manager = manager
+    }
+
+    deinit {
+        close()
     }
 
     var isConnected: Bool {
-        channel?.isActive == true
+        lock.lock()
+        defer { lock.unlock() }
+        return lease?.connection.isConnected == true
+    }
+
+    private func acquireLease() -> SSHConnectionLease {
+        lock.lock()
+        defer { lock.unlock() }
+        if let lease { return lease }
+        let newLease = manager.acquire(info)
+        lease = newLease
+        return newLease
+    }
+
+    private func currentLease() -> SSHConnectionLease? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lease
     }
 
     func connect() async throws {
-        if let channel, channel.isActive { return }
-        guard !info.host.isEmpty else { throw DirectSSHError.notConnected }
-
-        let bootstrap = ClientBootstrap(group: group)
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
-            .connectTimeout(.seconds(12))
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    let configuration = SSHClientConfiguration(
-                        userAuthDelegate: DirectSSHPasswordDelegate(
-                            username: self.info.username,
-                            password: self.info.password,
-                            privateKeyText: self.info.privateKey
-                        ),
-                        serverAuthDelegate: DirectSSHHostKeyDelegate()
-                    )
-                    let ssh = NIOSSHHandler(
-                        role: .client(configuration),
-                        allocator: channel.allocator,
-                        inboundChildChannelInitializer: nil
-                    )
-                    self.sshHandler = ssh
-                    try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(DirectSSHFailureHandler())
-                }
-            }
-
-        let connected = try await bootstrap.connect(host: info.host, port: info.port).get()
-        channel = connected
+        guard !info.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DirectSSHError.notConnected
+        }
+        let lease = acquireLease()
+        try await lease.connection.connect()
     }
 
-    func exec(command: String, cwd: String?, wrap: Bool = true, maxAttempts: Int = 3) async throws -> DirectSSHExecResult {
-        let attempts = wrap ? maxAttempts : 1
-        for attempt in 0..<attempts {
-            if channel?.isActive != true {
+    func exec(
+        command: String,
+        cwd: String?,
+        maxAttempts: Int = 3
+    ) async throws -> DirectSSHExecResult {
+        try await connect()
+
+        for attempt in 0..<maxAttempts {
+            if attempt > 0 {
                 try await connect()
             }
-            guard let channel, let ssh = sshHandler else {
+            guard let connection = currentLease()?.connection else {
                 throw DirectSSHError.notConnected
             }
+            let resultPromise = try connection.makePromise(of: DirectSSHExecResult.self)
+            let script = Self.wrappedScript(command: command, cwd: cwd)
 
-            let resultPromise = channel.eventLoop.makePromise(of: DirectSSHExecResult.self)
-            let childPromise = channel.eventLoop.makePromise(of: Channel.self)
-            let script = wrap ? Self.wrappedScript(command: command, cwd: cwd) : command
-
-            try await channel.eventLoop.submit {
-                ssh.createChannel(childPromise, channelType: .session) { childChannel, _ in
+            let child: Channel
+            do {
+                child = try await connection.openSessionChannel { childChannel, _ in
                     childChannel.eventLoop.makeCompletedFuture {
                         try childChannel.pipeline.syncOperations.addHandler(
                             DirectSSHExecHandler(command: script, resultPromise: resultPromise)
                         )
                     }
                 }
-            }.get()
-
-            let child = try await childPromise.futureResult.get()
+            } catch {
+                if attempt == maxAttempts - 1 || error is SSHHostKeyValidationError {
+                    throw error
+                }
+                connection.invalidateTransport()
+                continue
+            }
             _ = child
-            let result = try await resultPromise.futureResult.get()
-            let parsed = Self.parsingMarker(result)
 
-            // wrap:true 时靠 __SERVERHUB_CWD__ marker 检测截断并重试; wrap:false 单次返回 (诊断用)
-            if !wrap || parsed.cwd != nil || attempt == attempts - 1 {
-                return parsed
+            do {
+                let result = try await resultPromise.futureResult.get()
+                let parsed = Self.parsingMarker(result)
+
+                // 包装脚本完整执行时一定会回传 __SERVERHUB_CWD__ marker (cwd 被解析出来)。
+                // 没有 marker 说明命令在路上被截断/丢失, 重试一次 (新 child channel)。
+                if parsed.cwd != nil || attempt == maxAttempts - 1 {
+                    return parsed
+                }
+            } catch {
+                if attempt == maxAttempts - 1 || error is SSHHostKeyValidationError {
+                    throw error
+                }
+                connection.invalidateTransport()
+                continue
             }
         }
         throw DirectSSHError.invalidResponse
     }
 
     func close() {
-        channel?.close(promise: nil)
-        try? group.syncShutdownGracefully()
-        channel = nil
-        sshHandler = nil
+        lock.lock()
+        let oldLease = lease
+        lease = nil
+        lock.unlock()
+        oldLease?.release()
     }
 
     // MARK: 包装命令: 保持 cwd, 并回传当前目录
@@ -239,7 +270,7 @@ final class DirectSSHPasswordDelegate: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
-// MARK: - OpenSSH 私钥解析 (ed25519, 未加密)
+// MARK: - OpenSSH 私钥解析 (Ed25519 / ECDSA, 未加密)
 
 enum OpenSSHKeyParseError: LocalizedError {
     case notOpenSSHFormat
@@ -250,11 +281,11 @@ enum OpenSSHKeyParseError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notOpenSSHFormat:
-            return "私钥格式无法识别, 请粘贴 OPENSSH PRIVATE KEY 格式的内容"
+            return "私钥格式无法识别，请粘贴未加密的 OPENSSH PRIVATE KEY 内容"
         case .encryptedKey(let cipher):
-            return "私钥已加密 (\(cipher)), 暂不支持带口令的私钥, 请改用账号密码登录"
+            return "私钥已加密（\(cipher)），请先执行 ssh-keygen -p 移除口令，或改用账号密码登录"
         case .unsupportedAlgorithm(let algorithm):
-            return "暂不支持的私钥算法: \(algorithm) (目前支持 ssh-ed25519)"
+            return "暂不支持的私钥算法: \(algorithm)（支持 ssh-ed25519、ecdsa-sha2-nistp256/384/521）"
         case .malformedKey:
             return "私钥内容不完整或已损坏"
         }
@@ -294,7 +325,7 @@ struct OpenSSHKeyParser {
         }
     }
 
-    /// 解析 OpenSSH 格式私钥 (未加密), 目前支持 ssh-ed25519
+    /// 解析 OpenSSH 格式私钥 (未加密)，支持 Ed25519 与 NIST P-256/384/521 ECDSA。
     static func parse(_ text: String) throws -> NIOSSHPrivateKey {
         let base64Body = text
             .components(separatedBy: .newlines)
@@ -333,11 +364,12 @@ struct OpenSSHKeyParser {
         guard check1 == check2 else { throw OpenSSHKeyParseError.malformedKey }
 
         let keyType = try privateReader.readLengthPrefixedString()
-        let publicKeyData = try privateReader.readLengthPrefixedData()
-        let secretData = [UInt8](try privateReader.readLengthPrefixedData())
 
         switch keyType {
         case "ssh-ed25519":
+            let publicKeyData = try privateReader.readLengthPrefixedData()
+            let secretData = [UInt8](try privateReader.readLengthPrefixedData())
+
             let seeds: [[UInt8]]
             if secretData.count == 64 {
                 seeds = [Array(secretData[0..<32]), Array(secretData[32..<64])]
@@ -354,24 +386,67 @@ struct OpenSSHKeyParser {
                 }
             }
             throw OpenSSHKeyParseError.malformedKey
+
+        case "ecdsa-sha2-nistp256":
+            let curveName = try privateReader.readLengthPrefixedString()
+            guard curveName == "nistp256" else { throw OpenSSHKeyParseError.malformedKey }
+            let publicPoint = try privateReader.readLengthPrefixedData()
+            let scalar = try normalizedScalar(
+                fromMPInt: privateReader.readLengthPrefixedData(),
+                byteCount: 32
+            )
+            guard let key = try? P256.Signing.PrivateKey(rawRepresentation: scalar),
+                  key.publicKey.x963Representation == publicPoint else {
+                throw OpenSSHKeyParseError.malformedKey
+            }
+            return NIOSSHPrivateKey(p256Key: key)
+
+        case "ecdsa-sha2-nistp384":
+            let curveName = try privateReader.readLengthPrefixedString()
+            guard curveName == "nistp384" else { throw OpenSSHKeyParseError.malformedKey }
+            let publicPoint = try privateReader.readLengthPrefixedData()
+            let scalar = try normalizedScalar(
+                fromMPInt: privateReader.readLengthPrefixedData(),
+                byteCount: 48
+            )
+            guard let key = try? P384.Signing.PrivateKey(rawRepresentation: scalar),
+                  key.publicKey.x963Representation == publicPoint else {
+                throw OpenSSHKeyParseError.malformedKey
+            }
+            return NIOSSHPrivateKey(p384Key: key)
+
+        case "ecdsa-sha2-nistp521":
+            let curveName = try privateReader.readLengthPrefixedString()
+            guard curveName == "nistp521" else { throw OpenSSHKeyParseError.malformedKey }
+            let publicPoint = try privateReader.readLengthPrefixedData()
+            let scalar = try normalizedScalar(
+                fromMPInt: privateReader.readLengthPrefixedData(),
+                byteCount: 66
+            )
+            guard let key = try? P521.Signing.PrivateKey(rawRepresentation: scalar),
+                  key.publicKey.x963Representation == publicPoint else {
+                throw OpenSSHKeyParseError.malformedKey
+            }
+            return NIOSSHPrivateKey(p521Key: key)
+
         default:
             throw OpenSSHKeyParseError.unsupportedAlgorithm(keyType)
         }
     }
-}
 
-final class DirectSSHHostKeyDelegate: NIOSSHClientServerAuthenticationDelegate {
-    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        // 个人自用, 自动接受服务器主机指纹
-        validationCompletePromise.succeed(())
-    }
-}
-
-final class DirectSSHFailureHandler: ChannelInboundHandler {
-    typealias InboundIn = Any
-
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        context.close(promise: nil)
+    /// SSH mpint 可能带符号位 0x00，并省略前导 0；转成 CryptoKit 需要的定长标量。
+    private static func normalizedScalar(fromMPInt data: Data, byteCount: Int) throws -> Data {
+        var bytes = [UInt8](data)
+        while bytes.count > byteCount, bytes.first == 0 {
+            bytes.removeFirst()
+        }
+        guard !bytes.isEmpty, bytes.count <= byteCount else {
+            throw OpenSSHKeyParseError.malformedKey
+        }
+        if bytes.count < byteCount {
+            bytes = [UInt8](repeating: 0, count: byteCount - bytes.count) + bytes
+        }
+        return Data(bytes)
     }
 }
 
@@ -384,8 +459,8 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
     private let command: String
     private let resultPromise: EventLoopPromise<DirectSSHExecResult>
 
-    private var stdout = ""
-    private var stderr = ""
+    private var stdout = Data()
+    private var stderr = Data()
     private var exitCode: Int?
     private var finished = false
 
@@ -415,11 +490,12 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let payload = self.unwrapInboundIn(data)
         if case .byteBuffer(var buffer) = payload.data {
-            let text = buffer.readString(length: buffer.readableBytes) ?? ""
-            if payload.type == .channel {
-                stdout += text
-            } else {
-                stderr += text
+            if let bytes = buffer.readData(length: buffer.readableBytes) {
+                if payload.type == .channel {
+                    stdout.append(bytes)
+                } else {
+                    stderr.append(bytes)
+                }
             }
             context.fireChannelRead(self.wrapInboundOut(buffer))
         } else {
@@ -430,21 +506,46 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let event = event as? SSHChannelRequestEvent.ExitStatus {
             exitCode = event.exitStatus
-            finish()
+            finish(context: context)
             return
         }
         if event is SSHChannelRequestEvent.ExitSignal {
             exitCode = exitCode ?? 128
-            finish()
+            finish(context: context)
             return
         }
         context.fireUserInboundEventTriggered(event)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if !finished {
+            finished = true
+            resultPromise.succeed(
+                DirectSSHExecResult(
+                    stdout: String(decoding: stdout, as: UTF8.self),
+                    stderr: String(decoding: stderr, as: UTF8.self),
+                    exitCode: exitCode ?? -1,
+                    cwd: nil
+                )
+            )
+        }
+        context.fireChannelInactive()
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
         guard !finished else { return }
         finished = true
         resultPromise.fail(DirectSSHError.notConnected)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        guard !finished else {
+            context.close(promise: nil)
+            return
+        }
+        finished = true
+        resultPromise.fail(error)
+        context.close(promise: nil)
     }
 
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
@@ -455,11 +556,17 @@ final class DirectSSHExecHandler: ChannelDuplexHandler {
         )
     }
 
-    private func finish() {
+    private func finish(context: ChannelHandlerContext) {
         guard !finished else { return }
         finished = true
         resultPromise.succeed(
-            DirectSSHExecResult(stdout: stdout, stderr: stderr, exitCode: exitCode ?? -1, cwd: nil)
+            DirectSSHExecResult(
+                stdout: String(decoding: stdout, as: UTF8.self),
+                stderr: String(decoding: stderr, as: UTF8.self),
+                exitCode: exitCode ?? -1,
+                cwd: nil
+            )
         )
+        context.close(promise: nil)
     }
 }

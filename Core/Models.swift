@@ -63,7 +63,9 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     var sshPort: Int = 22
     var sshUsername: String = "root"
     var sshPassword: String = ""
-    var sshPrivateKey: String = ""    // PEM / OpenSSH 私钥文本 (可选)
+    var sshPrivateKey: String = ""    // OpenSSH 私钥文本 (可选)
+    /// 已确认的服务器主机密钥: SSH 算法 -> SHA256 指纹
+    var sshPinnedHostKeys: [String: String] = [:]
 
     // 告警阈值 (0 = 不启用)
     var alertCPU: Int = 0          // CPU 使用率 %
@@ -75,7 +77,7 @@ struct ServerConfig: Codable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, token, pollingSeconds, useHTTPS
         case group, color, favorite, note, lastConnected
-        case sshHost, sshPort, sshUsername, sshPassword, sshPrivateKey
+        case sshHost, sshPort, sshUsername, sshPassword, sshPrivateKey, sshPinnedHostKeys
         case alertCPU, alertMem, alertGPUTemp, alertDisk, barkURL
     }
 
@@ -100,6 +102,7 @@ struct ServerConfig: Codable, Equatable, Identifiable {
         sshUsername = try c.decodeIfPresent(String.self, forKey: .sshUsername) ?? "root"
         sshPassword = try c.decodeIfPresent(String.self, forKey: .sshPassword) ?? ""
         sshPrivateKey = try c.decodeIfPresent(String.self, forKey: .sshPrivateKey) ?? ""
+        sshPinnedHostKeys = try c.decodeIfPresent([String: String].self, forKey: .sshPinnedHostKeys) ?? [:]
         alertCPU = try c.decodeIfPresent(Int.self, forKey: .alertCPU) ?? 0
         alertMem = try c.decodeIfPresent(Int.self, forKey: .alertMem) ?? 0
         alertGPUTemp = try c.decodeIfPresent(Int.self, forKey: .alertGPUTemp) ?? 0
@@ -139,6 +142,8 @@ struct SSHHostConfig: Codable, Equatable, Identifiable {
     var username: String = "root"
     var password: String = ""
     var privateKey: String = ""
+    /// 已确认的服务器主机密钥: SSH 算法 -> SHA256 指纹
+    var pinnedHostKeys: [String: String] = [:]
     var group: String = ""
     var color: HostColor = .orange
     var favorite = false
@@ -146,7 +151,7 @@ struct SSHHostConfig: Codable, Equatable, Identifiable {
     var lastConnected: Date?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, host, port, username, password, privateKey
+        case id, name, host, port, username, password, privateKey, pinnedHostKeys
         case group, color, favorite, note, lastConnected
     }
 
@@ -161,6 +166,7 @@ struct SSHHostConfig: Codable, Equatable, Identifiable {
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? "root"
         password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
         privateKey = try c.decodeIfPresent(String.self, forKey: .privateKey) ?? ""
+        pinnedHostKeys = try c.decodeIfPresent([String: String].self, forKey: .pinnedHostKeys) ?? [:]
         group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
         color = try c.decodeIfPresent(HostColor.self, forKey: .color) ?? .orange
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
@@ -235,6 +241,9 @@ enum ConfigStore {
     private static let currentVersion = 4
 
     static func load() -> AppConfig {
+        // 安全清理: 先清除老版本内置预置的已泄露凭证 (一次性, 幂等)
+        CredentialSanitizer.sanitizeIfNeeded()
+
         let defaults = UserDefaults.standard
         let savedVersion = defaults.integer(forKey: versionKey)
 
@@ -519,6 +528,8 @@ enum QBConfigStore {
     private static let currentVersion = 3
 
     static func load() -> QBConfig {
+        // 安全清理: 确保读取前已清除老版本内置预置的已泄露凭证 (一次性, 幂等)
+        CredentialSanitizer.sanitizeIfNeeded()
         // 版本不符 (升级预置配置) 时重置为内置默认值
         if UserDefaults.standard.integer(forKey: versionKey) != currentVersion {
             UserDefaults.standard.set(currentVersion, forKey: versionKey)

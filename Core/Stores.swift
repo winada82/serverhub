@@ -448,7 +448,7 @@ final class QBittorrentStore: ObservableObject {
         pollTask = nil
     }
 
-    /// 归一化用户输入的地址, 兼容 "nasss.cn" / "nasss.cn:8085" / "https://nasss.cn:8085" / 带路径 等写法
+    /// 归一化用户输入的地址, 兼容 "example.com" / "example.com:8085" / "https://example.com:8085" / 带路径 等写法
     static func normalize(raw: String, fallbackHTTPS: Bool) -> (host: String, port: Int?, https: Bool) {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var https = fallbackHTTPS
@@ -633,6 +633,8 @@ final class SSHHostStore: ObservableObject {
     private static let appConfigKey = "serverhub.appConfig"
 
     init() {
+        // 安全清理: 确保读取前已清除老版本内置预置的已泄露凭证 (一次性, 幂等)
+        CredentialSanitizer.sanitizeIfNeeded()
         if let data = UserDefaults.standard.data(forKey: Self.hostsKey),
            let decoded = try? JSONDecoder().decode([SSHHostConfig].self, from: data) {
             hosts = decoded
@@ -765,7 +767,7 @@ final class SSHHostStore: ObservableObject {
         if desc.contains("私钥") { return desc }
         if lower.contains("connecttimeout") || lower.contains("timed out")
             || lower.contains("timeout") || desc.contains("超时") {
-            return "连接超时 — 端口不通。检查端口是否正确、是否做了 NAT 映射 (例如 fuxina.com 的 SSH 端口是 18622, 不是 22)"
+            return "连接超时 — 端口不通。检查端口是否正确、是否做了 NAT 映射 (外网 SSH 端口可能不是 22)"
         }
         if lower.contains("refused") || desc.contains("拒绝") {
             return "连接被拒绝 — 该端口上没有 SSH 服务, 检查端口 / NAT 映射"

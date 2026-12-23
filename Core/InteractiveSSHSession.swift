@@ -35,9 +35,8 @@ final class InteractiveSSHSession {
     var onDisconnect: (() -> Void)?
 
     private let info: SSHConnectionInfo
-    private let group: MultiThreadedEventLoopGroup
-    private var channel: Channel?
-    private var sshHandler: NIOSSHHandler?
+    private let manager: SSHConnectionManager
+    private var lease: SSHConnectionLease?
     private var childChannel: Channel?
 
     private let cols: Int
@@ -47,78 +46,56 @@ final class InteractiveSSHSession {
         self.info = info
         self.cols = max(20, cols)
         self.rows = max(5, rows)
-        self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        self.manager = .shared
     }
 
     var isConnected: Bool {
-        channel?.isActive == true && childChannel?.isActive == true
+        lease?.connection.isConnected == true && childChannel?.isActive == true
     }
 
     /// 建立连接 + 分配 PTY + 启动 shell。成功后即可双向收发字节。
     func start() async throws {
-        let bootstrap = ClientBootstrap(group: group)
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
-            .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
-            .connectTimeout(.seconds(12))
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    let configuration = SSHClientConfiguration(
-                        userAuthDelegate: DirectSSHPasswordDelegate(
-                            username: self.info.username,
-                            password: self.info.password,
-                            privateKeyText: self.info.privateKey
-                        ),
-                        serverAuthDelegate: DirectSSHHostKeyDelegate()
-                    )
-                    let ssh = NIOSSHHandler(
-                        role: .client(configuration),
-                        allocator: channel.allocator,
-                        inboundChildChannelInitializer: nil
-                    )
-                    self.sshHandler = ssh
-                    try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(DirectSSHFailureHandler())
-                }
-            }
+        let acquiredLease = manager.acquire(info)
+        lease = acquiredLease
 
-        let connected = try await bootstrap.connect(host: info.host, port: info.port).get()
-        channel = connected
-
-        let childPromise = connected.eventLoop.makePromise(of: Channel.self)
-        let readyPromise = connected.eventLoop.makePromise(of: Void.self)
-
-        try await connected.eventLoop.submit { [weak self] in
-            guard let self else { return }
-            self.sshHandler?.createChannel(childPromise, channelType: .session) { childChannel, _ in
+        do {
+            try await acquiredLease.connection.connect()
+            let readyPromise = try acquiredLease.connection.makePromise(of: Void.self)
+            let child = try await acquiredLease.connection.openSessionChannel { [weak self] childChannel, _ in
                 childChannel.eventLoop.makeCompletedFuture {
+                    guard let self else { return }
                     try childChannel.pipeline.syncOperations.addHandler(
                         InteractiveSSHChildHandler(
                             cols: self.cols,
                             rows: self.rows,
                             readyPromise: readyPromise,
-                            onOutput: { data in
-                                DispatchQueue.main.async { self.onData?(data) }
+                            onOutput: { [weak self] data in
+                                DispatchQueue.main.async { self?.onData?(data) }
                             },
-                            onExit: { code in
-                                DispatchQueue.main.async { self.onExit?(code) }
+                            onExit: { [weak self] code in
+                                DispatchQueue.main.async { self?.onExit?(code) }
                             },
-                            onReply: { data in
-                                self.send(data)
+                            onReply: { [weak self] data in
+                                self?.send(data)
                             },
-                            onInactive: {
-                                DispatchQueue.main.async { self.onDisconnect?() }
+                            onInactive: { [weak self] in
+                                DispatchQueue.main.async { self?.onDisconnect?() }
                             }
                         )
                     )
                 }
             }
-        }.get()
+            childChannel = child
 
-        let child = try await childPromise.futureResult.get()
-        childChannel = child
-
-        // 等待 pty-req + shell 请求完成
-        try await readyPromise.futureResult.get()
+            // 等待 pty-req + shell 请求完成
+            try await readyPromise.futureResult.get()
+        } catch {
+            childChannel?.close(promise: nil)
+            childChannel = nil
+            acquiredLease.release()
+            lease = nil
+            throw error
+        }
     }
 
     /// 发送 stdin 字节 (键盘输入)
@@ -143,11 +120,9 @@ final class InteractiveSSHSession {
 
     func stop() {
         childChannel?.close(promise: nil)
-        channel?.close(promise: nil)
-        try? group.syncShutdownGracefully()
         childChannel = nil
-        channel = nil
-        sshHandler = nil
+        lease?.release()
+        lease = nil
     }
 }
 
@@ -167,9 +142,11 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
     private let onReply: (Data) -> Void
     private let onInactive: () -> Void
 
-    private var shellRequested = false
+    private var ptyAccepted = false
+    private var shellAccepted = false
     private var resolved = false
     private var finished = false
+    private var inactiveNotified = false
 
     init(
         cols: Int,
@@ -228,33 +205,38 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        // pty-req 成功 -> 发送 shell 请求
+        // pty-req 成功 -> 发送 shell 请求；shell 成功后才完成 start()。
         if event is ChannelSuccessEvent {
-            if !shellRequested {
-                shellRequested = true
+            if !ptyAccepted {
+                ptyAccepted = true
                 context.channel.triggerUserOutboundEvent(
-                    SSHChannelRequestEvent.ShellRequest(wantReply: false),
+                    SSHChannelRequestEvent.ShellRequest(wantReply: true),
                     promise: nil
                 )
+            } else if !shellAccepted {
+                shellAccepted = true
                 resolveSuccess()
             }
             return
         }
-        // pty-req 失败
         if event is ChannelFailureEvent {
-            if !shellRequested {
+            if !ptyAccepted {
                 resolveFailure(InteractiveSSHSession.SessionError.ptyRejected)
+            } else if !shellAccepted {
+                resolveFailure(InteractiveSSHSession.SessionError.shellFailed)
             }
             return
         }
         if let exitEvent = event as? SSHChannelRequestEvent.ExitStatus {
             onExit(exitEvent.exitStatus)
             finish()
+            context.close(promise: nil)
             return
         }
         if event is SSHChannelRequestEvent.ExitSignal {
             onExit(128)
             finish()
+            context.close(promise: nil)
             return
         }
         context.fireUserInboundEventTriggered(event)
@@ -275,7 +257,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
             resolveFailure(InteractiveSSHSession.SessionError.disconnected)
         }
         finish()
-        onInactive()
+        notifyInactiveOnce()
         context.fireChannelInactive()
     }
 
@@ -283,6 +265,7 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
         if !resolved {
             resolveFailure(InteractiveSSHSession.SessionError.disconnected)
         }
+        notifyInactiveOnce()
         context.close(promise: nil)
     }
 
@@ -301,5 +284,11 @@ final class InteractiveSSHChildHandler: ChannelDuplexHandler {
     private func finish() {
         guard !finished else { return }
         finished = true
+    }
+
+    private func notifyInactiveOnce() {
+        guard !inactiveNotified else { return }
+        inactiveNotified = true
+        onInactive()
     }
 }
