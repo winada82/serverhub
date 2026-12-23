@@ -93,6 +93,7 @@ final class TerminalSession: ObservableObject {
     }
 
     /// 用户在确认框里点了"信任": 把指纹写进主机档案 (含持久化) 并重连
+    @MainActor
     func trustHostKeyAndReconnect() {
         guard let challenge = pendingHostKeyChallenge, var host = hostConfig else { return }
         pendingHostKeyChallenge = nil

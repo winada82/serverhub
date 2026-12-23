@@ -776,11 +776,11 @@ final class SSHHostStore: ObservableObject {
         } catch {
             client.close()
             statusByID[host.id] = .failed
-            let challenge = (error as? SSHHostKeyValidationError)?.challenge
+            let hostKeyError = error as? SSHHostKeyValidationError
             return SSHTestResult(
                 ok: false,
-                message: challenge?.errorDescription ?? Self.describeSSHError(error),
-                challenge: challenge
+                message: hostKeyError?.errorDescription ?? Self.describeSSHError(error),
+                challenge: hostKeyError?.challenge
             )
         }
     }
