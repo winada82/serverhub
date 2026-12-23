@@ -293,11 +293,23 @@ final class SSHConnection {
             password: info.password,
             privateKeyText: info.privateKey
         )
-        let bootstrap = ClientBootstrap(group: group)
+        let baseBootstrap = ClientBootstrap(group: group)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_REUSEADDR), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(SOL_SOCKET), SO_KEEPALIVE), value: 1)
             .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), TCP_NODELAY), value: 1)
             .connectTimeout(.seconds(12))
+
+        // TCP keepalive 探测空闲期: 系统默认 (~2h) 远大于常见 NAT 超时 (1~5min),
+        // 调到 30s 以维持 NAT 映射并更快发现死连接。
+        #if canImport(Darwin)
+        // Apple: TCP_KEEPALIVE (0x10) = keepalive idle 秒数
+        let keepaliveOption = ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), 0x10)
+        #else
+        // Linux: TCP_KEEPIDLE (4)
+        let keepaliveOption = ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), 0x4)
+        #endif
+        let bootstrap = baseBootstrap
+            .channelOption(keepaliveOption, value: 30)
             .channelInitializer { [weak self] channel in
                 channel.eventLoop.makeCompletedFuture {
                     let configuration = SSHClientConfiguration(

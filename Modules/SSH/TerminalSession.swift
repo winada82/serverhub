@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - 终端会话控制器 (连接 + 屏幕 + 渲染调度)
 
@@ -24,6 +25,15 @@ final class TerminalSession: ObservableObject {
     private var renderScheduled = false
     private var connecting = false
 
+    // MARK: 保活 / 自动重连状态
+    /// 用户主动断开: 不触发自动重连
+    private var userDisconnected = false
+    /// 远程 shell 正常退出 (exit): 不触发自动重连
+    private var sessionEnded = false
+    private var reconnectAttempts = 0
+    private var reconnectTask: Task<Void, Never>?
+    private static let maxAutoReconnectAttempts = 5
+
     init(cols: Int = 80, rows: Int = 24) {
         screen = TerminalScreen(cols: cols, rows: rows)
         screen.onTitleChange = { [weak self] title in
@@ -31,6 +41,15 @@ final class TerminalSession: ObservableObject {
         }
         screen.onReply = { [weak self] data in
             self?.ssh?.send(data)
+        }
+        // iOS 把 App 挂起时 socket 会被系统回收 (系统限制, 无法在后台保持连接);
+        // 回到前台时如果连接已死, 自动恢复一次。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.recoverAfterBackground()
         }
     }
 
@@ -43,6 +62,9 @@ final class TerminalSession: ObservableObject {
             return
         }
         connecting = true
+        userDisconnected = false
+        sessionEnded = false
+        reconnectTask?.cancel()
         statusText = "连接中…"
         ssh?.stop()
 
@@ -71,6 +93,7 @@ final class TerminalSession: ObservableObject {
                 self.ssh = session
                 self.hostConfig = host
                 self.isRunning = true
+                self.reconnectAttempts = 0
                 self.statusText = "已连接"
                 self.screen.clearAll()
                 self.scheduleRender()
@@ -84,6 +107,10 @@ final class TerminalSession: ObservableObject {
                         : "主机密钥尚未信任"
                 } else {
                     self.statusText = "连接失败: \(error.localizedDescription)"
+                    // 自动重连过程中的失败也走退避重试; 主机密钥待确认时不重试 (等用户操作)
+                    if self.reconnectAttempts > 0 && self.pendingHostKeyChallenge == nil {
+                        self.scheduleAutoReconnect()
+                    }
                 }
             }
         }
@@ -118,6 +145,8 @@ final class TerminalSession: ObservableObject {
     }
 
     func disconnect() {
+        userDisconnected = true
+        reconnectTask?.cancel()
         ssh?.stop()
         ssh = nil
         isRunning = false
@@ -126,15 +155,49 @@ final class TerminalSession: ObservableObject {
 
     private func handleExit(_ code: Int) {
         lastExitCode = Int(code)
+        sessionEnded = true
         isRunning = false
         statusText = code == 0 ? "会话已结束" : "会话结束 (退出码 \(code))"
     }
 
     private func handleDisconnect() {
         isRunning = false
-        if statusText == "已连接" || statusText == "连接中…" {
+        guard statusText == "已连接" || statusText == "连接中…" else { return }
+        if userDisconnected {
             statusText = "已断开"
+            return
         }
+        scheduleAutoReconnect()
+    }
+
+    // MARK: 自动重连 (指数退避, 最多 5 次)
+
+    private func scheduleAutoReconnect() {
+        guard hostConfig != nil else { return }
+        guard pendingHostKeyChallenge == nil else { return }  // 等用户确认主机密钥
+        guard reconnectAttempts < Self.maxAutoReconnectAttempts else {
+            statusText = "自动重连失败, 请检查网络后手动重连"
+            return
+        }
+        reconnectAttempts += 1
+        let attempt = reconnectAttempts
+        let delay = min(Double(1 << (attempt - 1)), 8.0)  // 1s, 2s, 4s, 8s, 8s
+        statusText = "连接断开, \(Int(delay))s 后自动重连 (\(attempt)/\(Self.maxAutoReconnectAttempts))…"
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            await MainActor.run { self.reconnect() }
+        }
+    }
+
+    /// App 回到前台: 之前连着但现在已断 (后台被系统回收 socket), 自动恢复
+    private func recoverAfterBackground() {
+        guard !isRunning, !connecting, !userDisconnected, !sessionEnded else { return }
+        guard hostConfig != nil, pendingHostKeyChallenge == nil else { return }
+        guard statusText.contains("断开") || statusText.contains("重连") || statusText.contains("失败") else { return }
+        reconnectAttempts = 0
+        reconnect()
     }
 
     // MARK: 数据流
