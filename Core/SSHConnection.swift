@@ -44,6 +44,20 @@ struct SSHHostKeyChallenge: Identifiable, Equatable {
     var isChanged: Bool { previousFingerprint != nil }
 }
 
+extension SSHHostKeyChallenge {
+    /// UI 确认框的统一文案
+    var promptText: String {
+        var text = "主机 \(host):\(port) 的密钥指纹：\n\(algorithm)  \(fingerprint)"
+        if isChanged {
+            text += "\n\n注意：与上次保存的指纹 (\(previousFingerprint ?? "未知")) 不一致！"
+            text += "\n只有当你确认服务器重装过或更换过密钥时才应继续，否则可能是中间人攻击。"
+        } else {
+            text += "\n\n请与服务器上的指纹核对 (ssh-keygen -lf /etc/ssh/ssh_host_*.pub)，确认一致后再信任。"
+        }
+        return text
+    }
+}
+
 struct SSHHostKeyValidationError: LocalizedError, Equatable {
     let challenge: SSHHostKeyChallenge
 

@@ -131,6 +131,25 @@ struct SSHView: View {
         } message: {
             Text("只清空当前屏幕内容，命令历史和片段会保留。")
         }
+        // Termius 风格: 首次连接 / 密钥变化时让用户确认主机密钥指纹
+        .alert(
+            session.pendingHostKeyChallenge?.isChanged == true ? "主机密钥已变化" : "未信任的主机密钥",
+            isPresented: Binding(
+                get: { session.pendingHostKeyChallenge != nil },
+                set: { if !$0 { session.pendingHostKeyChallenge = nil } }
+            )
+        ) {
+            Button("信任并连接") {
+                session.trustHostKeyAndReconnect()
+            }
+            Button("取消", role: .cancel) {
+                session.pendingHostKeyChallenge = nil
+            }
+        } message: {
+            if let c = session.pendingHostKeyChallenge {
+                Text(c.promptText)
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toastMessage {
                 Text(toastMessage)

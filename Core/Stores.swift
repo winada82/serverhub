@@ -173,7 +173,8 @@ final class SSHStore: ObservableObject {
             String(host.port),
             host.username,
             host.password,
-            host.privateKey
+            host.privateKey,
+            host.pinnedHostKeys.keys.sorted().map { "\($0)=\(host.pinnedHostKeys[$0] ?? "")" }.joined(separator: ",")
         ].joined(separator: "|")
 
         if let sshClient, key == sshConnectionKey {
@@ -186,7 +187,8 @@ final class SSHStore: ObservableObject {
             port: host.port,
             username: host.username,
             password: host.password,
-            privateKey: host.privateKey
+            privateKey: host.privateKey,
+            pinnedHostKeys: host.pinnedHostKeys
         )
         let client = DirectSSHClient(info: info)
         sshClient = client
@@ -619,6 +621,8 @@ enum SSHHostStatus: Equatable {
 struct SSHTestResult: Equatable {
     var ok: Bool
     var message: String
+    /// 主机密钥未信任/已变化时非空, UI 应弹出确认框
+    var challenge: SSHHostKeyChallenge?
 }
 
 @MainActor
@@ -711,6 +715,22 @@ final class SSHHostStore: ObservableObject {
         save()
     }
 
+    /// 保存用户已信任的主机密钥 (host 需已带上 pinnedHostKeys); 不在列表中的会补录
+    func trustHostKey(_ host: SSHHostConfig) {
+        var h = host
+        if let idx = hosts.firstIndex(where: { $0.id == h.id }) {
+            hosts[idx] = h
+        } else {
+            hosts.append(h)
+        }
+        save()
+    }
+
+    /// 按 地址+端口 查找主机档案 id (调用方只持有连接信息时用)
+    func hostID(host: String, port: Int) -> UUID? {
+        hosts.first(where: { $0.trimmedHost == host && $0.port == port })?.id
+    }
+
     func touch(_ id: UUID) {
         guard let idx = hosts.firstIndex(where: { $0.id == id }) else { return }
         hosts[idx].lastConnected = Date()
@@ -732,7 +752,8 @@ final class SSHHostStore: ObservableObject {
             port: host.port,
             username: host.username,
             password: host.password,
-            privateKey: host.privateKey
+            privateKey: host.privateKey,
+            pinnedHostKeys: host.pinnedHostKeys
         )
         let client = DirectSSHClient(info: info)
         do {
@@ -755,7 +776,12 @@ final class SSHHostStore: ObservableObject {
         } catch {
             client.close()
             statusByID[host.id] = .failed
-            return SSHTestResult(ok: false, message: Self.describeSSHError(error))
+            let challenge = (error as? SSHHostKeyValidationError)?.challenge
+            return SSHTestResult(
+                ok: false,
+                message: challenge?.errorDescription ?? Self.describeSSHError(error),
+                challenge: challenge
+            )
         }
     }
 

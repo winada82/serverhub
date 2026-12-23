@@ -286,7 +286,9 @@ final class MetricsStore: ObservableObject {
             host: host,
             port: server.sshPort,
             username: server.sshUsername,
-            password: server.sshPassword
+            password: server.sshPassword,
+            privateKey: server.sshPrivateKey,
+            pinnedHostKeys: server.sshPinnedHostKeys
         )
         let client = DirectSSHClient(info: info)
         do {

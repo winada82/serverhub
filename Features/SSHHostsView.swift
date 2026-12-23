@@ -1,6 +1,13 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 主机密钥确认提示 (列表测试 / 编辑页测试共用)
+private struct HostKeyPrompt: Identifiable {
+    let id = UUID()
+    let challenge: SSHHostKeyChallenge
+    let host: SSHHostConfig
+}
+
 /// SSH 模块首页 — Termius 风格主机列表 (与监控服务器完全独立)
 struct SSHHostsView: View {
     @StateObject private var hostStore = SSHHostStore.shared
@@ -9,6 +16,7 @@ struct SSHHostsView: View {
     @State private var editingHost: SSHHostConfig?
     @State private var showImportPicker = false
     @State private var toastMessage: String?
+    @State private var hostKeyPrompt: HostKeyPrompt?
 
     var body: some View {
         ScrollView {
@@ -95,6 +103,32 @@ struct SSHHostsView: View {
             }
         }
         .animation(.spring(duration: 0.28), value: toastMessage)
+        // Termius 风格: 主机密钥未信任/变化时弹确认框, 信任后持久化并重测
+        .alert(
+            hostKeyPrompt?.challenge.isChanged == true ? "主机密钥已变化" : "未信任的主机密钥",
+            isPresented: Binding(
+                get: { hostKeyPrompt != nil },
+                set: { if !$0 { hostKeyPrompt = nil } }
+            )
+        ) {
+            Button("信任并继续") {
+                if let prompt = hostKeyPrompt {
+                    var h = prompt.host
+                    h.pinnedHostKeys[prompt.challenge.algorithm] = prompt.challenge.fingerprint
+                    hostStore.trustHostKey(h)
+                    hostKeyPrompt = nil
+                    Task {
+                        let result = await hostStore.test(h)
+                        toast("\(h.displayName) \(result.message)")
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { hostKeyPrompt = nil }
+        } message: {
+            if let c = hostKeyPrompt?.challenge {
+                Text(c.promptText)
+            }
+        }
     }
 
     // MARK: 搜索框
@@ -225,9 +259,13 @@ struct SSHHostsView: View {
             Button {
                 Task {
                     let result = await hostStore.test(host)
-                    toast(result.ok
-                          ? "\(host.displayName) \(result.message)"
-                          : "\(host.displayName): \(result.message)")
+                    if let challenge = result.challenge {
+                        hostKeyPrompt = HostKeyPrompt(challenge: challenge, host: host)
+                    } else {
+                        toast(result.ok
+                              ? "\(host.displayName) \(result.message)"
+                              : "\(host.displayName): \(result.message)")
+                    }
                 }
             } label: {
                 Label("测试连接", systemImage: "network")
@@ -347,6 +385,7 @@ struct SSHHostEditorView: View {
     @State private var portText = "22"
     @State private var testing = false
     @State private var testMessage: String?
+    @State private var hostKeyPrompt: HostKeyPrompt?
 
     var body: some View {
         Form {
@@ -384,6 +423,9 @@ struct SSHHostEditorView: View {
                         let result = await hostStore.test(draft)
                         testMessage = result.message
                         testing = false
+                        if let challenge = result.challenge {
+                            hostKeyPrompt = HostKeyPrompt(challenge: challenge, host: draft)
+                        }
                     }
                 } label: {
                     HStack {
@@ -462,6 +504,35 @@ struct SSHHostEditorView: View {
             } else {
                 draft = SSHHostConfig()
                 portText = "22"
+            }
+        }
+        // Termius 风格: 主机密钥未信任/变化时弹确认框, 信任后写入档案并重测
+        .alert(
+            hostKeyPrompt?.challenge.isChanged == true ? "主机密钥已变化" : "未信任的主机密钥",
+            isPresented: Binding(
+                get: { hostKeyPrompt != nil },
+                set: { if !$0 { hostKeyPrompt = nil } }
+            )
+        ) {
+            Button("信任并重测") {
+                if let prompt = hostKeyPrompt {
+                    var h = prompt.host
+                    h.pinnedHostKeys[prompt.challenge.algorithm] = prompt.challenge.fingerprint
+                    hostStore.trustHostKey(h)
+                    draft.pinnedHostKeys = h.pinnedHostKeys
+                    hostKeyPrompt = nil
+                    Task {
+                        testing = true
+                        let result = await hostStore.test(h)
+                        testMessage = result.message
+                        testing = false
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { hostKeyPrompt = nil }
+        } message: {
+            if let c = hostKeyPrompt?.challenge {
+                Text(c.promptText)
             }
         }
     }

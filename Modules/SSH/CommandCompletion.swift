@@ -83,7 +83,8 @@ struct CommandCompletion {
             port: host.port > 0 ? host.port : 22,
             username: host.username.isEmpty ? "root" : host.username,
             password: host.password,
-            privateKey: host.privateKey
+            privateKey: host.privateKey,
+            pinnedHostKeys: host.pinnedHostKeys
         )
         let client = DirectSSHClient(info: info)
         do {

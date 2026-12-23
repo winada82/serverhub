@@ -8,6 +8,8 @@ final class TerminalSession: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var remoteTitle: String?
     @Published private(set) var lastExitCode: Int?
+    /// 主机密钥未信任/已变化: 非空时 UI 应弹出确认框 (Termius 风格)
+    @Published var pendingHostKeyChallenge: SSHHostKeyChallenge?
     /// 每次屏幕内容更新时递增, 驱动 Canvas 重绘
     @Published var renderVersion = 0
 
@@ -49,7 +51,8 @@ final class TerminalSession: ObservableObject {
             port: host.port > 0 ? host.port : 22,
             username: host.username.isEmpty ? "root" : host.username,
             password: host.password,
-            privateKey: host.privateKey
+            privateKey: host.privateKey,
+            pinnedHostKeys: host.pinnedHostKeys
         )
         let session = InteractiveSSHSession(info: info, cols: cols, rows: rows)
         session.onData = { [weak self] data in
@@ -74,12 +77,34 @@ final class TerminalSession: ObservableObject {
             }
         } catch {
             await MainActor.run {
-                self.statusText = "连接失败: \(error.localizedDescription)"
+                if let hostKeyError = error as? SSHHostKeyValidationError {
+                    self.pendingHostKeyChallenge = hostKeyError.challenge
+                    self.statusText = hostKeyError.challenge.isChanged
+                        ? "主机密钥已变化, 需要重新确认"
+                        : "主机密钥尚未信任"
+                } else {
+                    self.statusText = "连接失败: \(error.localizedDescription)"
+                }
             }
         }
         await MainActor.run {
             self.connecting = false
         }
+    }
+
+    /// 用户在确认框里点了"信任": 把指纹写进主机档案 (含持久化) 并重连
+    func trustHostKeyAndReconnect() {
+        guard let challenge = pendingHostKeyChallenge, var host = hostConfig else { return }
+        pendingHostKeyChallenge = nil
+        host.pinnedHostKeys[challenge.algorithm] = challenge.fingerprint
+        hostConfig = host
+        // 持久化到主机列表 (按 地址+端口 匹配; 匹配不到说明该主机不在列表里, 跳过持久化)
+        if let id = SSHHostStore.shared.hostID(host: host.trimmedHost, port: host.port) {
+            var stored = host
+            stored.id = id
+            SSHHostStore.shared.trustHostKey(stored)
+        }
+        reconnect()
     }
 
     func reconnect() {
