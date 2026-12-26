@@ -281,10 +281,20 @@ struct SSHView: View {
         await MainActor.run { remoteCommands = fetched }
     }
 
+    /// 正在输入的词: 优先本地输入跟踪 (远程回显可能滞后于实际输入),
+    /// 本地为空或与屏幕分叉 (如方向键调历史) 时回退到屏幕当前行
+    private func resolvedInputWord() -> String {
+        let line = session.screen.lineText(row: session.screen.cursorRow)
+        let screenWord = CommandCompletion.currentWord(lineText: line)
+        let typed = session.currentTypedToken
+        if typed.isEmpty { return screenWord }
+        if screenWord.isEmpty || typed.hasPrefix(screenWord) { return typed }
+        return screenWord
+    }
+
     /// 从屏幕当前行提取正在输入的词, 生成补全候选
     private func refreshSuggestions() {
-        let line = session.screen.lineText(row: session.screen.cursorRow)
-        let word = CommandCompletion.currentWord(lineText: line)
+        let word = resolvedInputWord()
         let source = CommandCompletion.Source(
             history: ssh.history,
             snippets: ssh.customSnippets.map { $0.command } + SSHStore.builtinSnippets.map { $0.command },
@@ -294,15 +304,12 @@ struct SSHView: View {
         if next != suggestions { suggestions = next }
     }
 
-    /// 点击补全候选: 发送候选与当前词的差值; 词已过期则整串发送
+    /// 点击补全候选: 只发送候选与当前词的差值。
+    /// 候选等于当前词、或已不是其前缀 (回显延迟导致候选条过期) 时忽略本次点击,
+    /// 绝不整串发送 - 否则会造成 codex -> codexcodex 这类重复输入
     private func applySuggestion(_ s: String) {
-        let line = session.screen.lineText(row: session.screen.cursorRow)
-        let word = CommandCompletion.currentWord(lineText: line)
-        guard s.hasPrefix(word), word.count < s.count else {
-            session.sendText(s)
-            session.noteTyped(s)
-            return
-        }
+        let word = resolvedInputWord()
+        guard s != word, s.hasPrefix(word), word.count < s.count else { return }
         let suffix = String(s.dropFirst(word.count))
         session.sendText(suffix)
         session.noteTyped(suffix)
@@ -369,6 +376,7 @@ struct SSHView: View {
                 }
                 keyButton(systemImage: "delete.left") {
                     session.sendText("\u{7F}")
+                    session.noteTyped("\u{7F}")
                 }
                 keyButton("粘贴") {
                     pasteFromClipboard()

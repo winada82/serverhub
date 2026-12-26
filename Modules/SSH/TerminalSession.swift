@@ -235,6 +235,14 @@ final class TerminalSession: ObservableObject {
         }
     }
 
+    /// 本地正在输入的单词 (上次回车以来, 最后一段空白分隔的片段)。
+    /// 补全用它在远程回显延迟时仍以本地输入为准, 避免按过期的屏幕回显
+    /// 计算差值导致重复发送 (如 codex -> codexcodex)
+    var currentTypedToken: String {
+        if pendingInput.hasSuffix(" ") || pendingInput.hasSuffix("\t") { return "" }
+        pendingInput.split(whereSeparator: { $0 == " " || $0 == "\t" }).last.map(String.init) ?? ""
+    }
+
     // MARK: 尺寸 / 清理
 
     /// 回看滚动 (拖拽手势 / 回到底部按钮)
