@@ -30,12 +30,23 @@ struct TerminalMetrics {
     }
 }
 
+// MARK: - 行内补全提示 (ghost text)
+
+/// 终端行内暗色提示: 展示最佳候选相对当前输入行的剩余部分
+struct TerminalGhost: Equatable {
+    let text: String
+    let row: Int
+    let col: Int
+}
+
 // MARK: - 终端 Canvas 渲染视图
 
 /// 用 Canvas 绘制 TerminalScreen 的字符网格, 支持 256 色/真彩/粗体/下划线/反显/闪烁光标。
 struct TerminalCanvasView: View {
     @ObservedObject var session: TerminalSession
     let fontSize: CGFloat
+    /// 行内补全提示 (幽灵文本)
+    var ghost: TerminalGhost?
 
     @State private var metrics = TerminalMetrics(fontSize: 12.5)
     /// 拖拽回看状态
@@ -207,6 +218,19 @@ struct TerminalCanvasView: View {
                 }
 
                 col = runCol
+            }
+        }
+
+        // 行内补全提示: 暗色显示候选的剩余部分 (画在光标右侧, 不遮挡光标)
+        if offset == 0, let ghost, !ghost.text.isEmpty {
+            let gx = CGFloat(ghost.col + 1) * m.cellWidth
+            let gy = CGFloat(ghost.row) * m.cellHeight
+            let maxWidth = size.width - gx
+            if maxWidth > m.cellWidth {
+                let text = Text(ghost.text)
+                    .font(Font(m.font))
+                    .foregroundStyle(Color(white: 0.95, opacity: 0.38))
+                context.draw(text, at: CGPoint(x: gx, y: gy), anchor: .topLeading)
             }
         }
 

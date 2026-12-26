@@ -13,6 +13,8 @@ final class TerminalSession: ObservableObject {
     @Published var pendingHostKeyChallenge: SSHHostKeyChallenge?
     /// 每次屏幕内容更新时递增, 驱动 Canvas 重绘
     @Published var renderVersion = 0
+    /// 本地输入版本号: 每次输入变化递增, 驱动补全列表刷新
+    @Published private(set) var typedInputVersion = 0
 
     let screen: TerminalScreen
 
@@ -233,14 +235,17 @@ final class TerminalSession: ObservableObject {
                 if pendingInput.count > 500 { pendingInput.removeFirst(100) }
             }
         }
+        typedInputVersion &+= 1
     }
 
-    /// 本地正在输入的单词 (上次回车以来, 最后一段空白分隔的片段)。
-    /// 补全用它在远程回显延迟时仍以本地输入为准, 避免按过期的屏幕回显
-    /// 计算差值导致重复发送 (如 codex -> codexcodex)
-    var currentTypedToken: String {
-        if pendingInput.hasSuffix(" ") || pendingInput.hasSuffix("\t") { return "" }
-        return pendingInput.split(whereSeparator: { $0 == " " || $0 == "\t" }).last.map(String.init) ?? ""
+    /// 本地跟踪的当前输入行 (上次回车以来)。
+    /// 远程回显有延迟, 补全与替换以本地跟踪为准, 避免按过期回显算出重复输入
+    var currentTypedLine: String { pendingInput }
+
+    /// 远程当前行被清空 (Ctrl+U / Ctrl+C) 时同步清空本地跟踪
+    func noteLineCleared() {
+        pendingInput = ""
+        typedInputVersion &+= 1
     }
 
     // MARK: 尺寸 / 清理

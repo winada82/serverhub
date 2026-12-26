@@ -20,16 +20,22 @@ struct SSHView: View {
     /// 切换输入法时 hide->show 间隔内延迟确认收起, 避免 resign 打断第三方输入法会话
     @State private var hideConfirmWork: DispatchWorkItem?
     /// 命令补全候选与远程命令列表缓存
-    @State private var suggestions: [String] = []
+    @State private var candidates: [CommandCompletion.Candidate] = []
+    @State private var selectedIndex = 0
+    /// 上次计算候选时的输入行, 用于避免重复计算
+    @State private var lastCompletionLine = ""
+    /// 刚被接受的候选文本: 该行不再重复弹面板, 直到用户继续输入
+    @State private var acceptedLine: String?
     @State private var remoteCommands: [String] = []
 
     private let terminalBackground = Color(red: 0.055, green: 0.062, blue: 0.075)
+    /// 补全面板高度 (标题行 + 4 条候选)
+    private static let completionPanelHeight: CGFloat = 152
 
     var body: some View {
         VStack(spacing: 0) {
             connectionHeader
             terminalArea
-            suggestionBar
             specialKeyBar
             snippetBar
             hiddenKeyboard
@@ -164,9 +170,25 @@ struct SSHView: View {
         .animation(.spring(duration: 0.28), value: toastMessage)
         .onAppear {
             SSHHostStore.shared.touch(host.id)
-            session.onCommand = { command in
-                ssh.pushHistory(command)
+            session.onCommand = { localLine in
+                // 优先用屏幕回显的当前行, 这样方向键调出的历史命令也能正确入库;
+                // 长命令折行时屏幕只有尾巴, 这种情况回退到本地跟踪
+                let raw = session.screen.lineText(row: session.screen.cursorRow)
+                let screenLine = CommandCompletion.stripPrompt(raw).trimmingCharacters(in: .whitespaces)
+                let command: String
+                if !localLine.isEmpty, localLine.hasSuffix(screenLine) {
+                    command = localLine
+                } else if !screenLine.isEmpty {
+                    command = screenLine
+                } else {
+                    command = localLine
+                }
+                if !command.isEmpty { ssh.pushHistory(command) }
             }
+        }
+        // 本地输入变化时立刻刷新候选 (比定时轮询更跟手)
+        .onChange(of: session.typedInputVersion) { _, _ in
+            refreshSuggestions()
         }
         .task {
             if !session.isRunning {
@@ -193,8 +215,9 @@ struct SSHView: View {
         }
         .task {
             await loadRemoteCommandsIfNeeded()
+            // 兜底轮询: 覆盖方向键调历史等由远程改变输入行的场景
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 400_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 await MainActor.run { refreshSuggestions() }
             }
         }
@@ -242,10 +265,20 @@ struct SSHView: View {
     // MARK: 终端区域
 
     private var terminalArea: some View {
-        TerminalCanvasView(session: session, fontSize: ssh.fontSize)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .overlay(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottom) {
+            // 候选面板出现时终端整体上移让位 (不改终端行列数, 避免远程重排丢输出)
+            TerminalCanvasView(session: session, fontSize: ssh.fontSize, ghost: ghostHint)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(y: -completionPanelOffset)
+
+            completionPanel
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(terminalBackground)
+        .clipped()
+        .contentShape(Rectangle())
+        .animation(.spring(duration: 0.26), value: candidates.count)
+        .overlay(alignment: .bottomTrailing) {
                 // 回看历史时显示"回到底部"按钮
                 if session.screen.scrollOffset > 0 {
                     Button {
@@ -267,84 +300,211 @@ struct SSHView: View {
             }
     }
 
-    // MARK: 命令补全
+    // MARK: 命令补全 (Termius 风格)
 
     /// 加载远程命令列表: 优先用 7 天缓存, 缺失时后台 exec 抓取并缓存
     private func loadRemoteCommandsIfNeeded() async {
         if let cached = CommandCompletion.cachedCommands(hostId: "\(host.id)") {
-            await MainActor.run { remoteCommands = cached }
+            await MainActor.run {
+                remoteCommands = cached
+                refreshSuggestions(force: true)
+            }
             return
         }
         let fetched = await CommandCompletion.fetchRemoteCommands(host: host)
         guard !fetched.isEmpty else { return }
         CommandCompletion.saveCommands(fetched, hostId: "\(host.id)")
-        await MainActor.run { remoteCommands = fetched }
+        await MainActor.run {
+            remoteCommands = fetched
+            refreshSuggestions(force: true)
+        }
     }
 
-    /// 正在输入的词: 优先本地输入跟踪 (远程回显可能滞后于实际输入),
-    /// 本地为空或与屏幕分叉 (如方向键调历史) 时回退到屏幕当前行
-    private func resolvedInputWord() -> String {
-        let line = session.screen.lineText(row: session.screen.cursorRow)
-        let screenWord = CommandCompletion.currentWord(lineText: line)
-        let typed = session.currentTypedToken
-        if typed.isEmpty { return screenWord }
-        if screenWord.isEmpty || typed.hasPrefix(screenWord) { return typed }
-        return screenWord
+    /// 当前输入行 (去掉提示符):
+    /// 优先本地输入跟踪 (远程回显可能滞后), 本地为空或与屏幕分叉 (方向键调历史) 时以屏幕为准
+    private func effectiveTypedLine() -> String {
+        let raw = session.screen.lineText(row: session.screen.cursorRow)
+        let screenLine = CommandCompletion.stripPrompt(raw).trimmingCharacters(in: .whitespaces)
+        let local = session.currentTypedLine
+        if local.isEmpty { return screenLine }
+        if screenLine.isEmpty || local.hasPrefix(screenLine) { return local }
+        return screenLine
     }
 
-    /// 从屏幕当前行提取正在输入的词, 生成补全候选
-    private func refreshSuggestions() {
-        let word = resolvedInputWord()
+    /// 生成补全候选 (整条历史命令 / 片段 / 远程命令)
+    private func refreshSuggestions(force: Bool = false) {
+        // 全屏程序 (vim/top/codex 等) 不做补全
+        guard !session.screen.isAltScreen else {
+            if !candidates.isEmpty { candidates = [] }
+            return
+        }
+        let line = effectiveTypedLine()
+        if !force, line == lastCompletionLine { return }
+        lastCompletionLine = line
+
+        // 刚接受过的候选行不再重复弹面板 (用户继续输入后恢复)
+        if let accepted = acceptedLine {
+            if line == accepted {
+                if !candidates.isEmpty { candidates = [] }
+                return
+            }
+            acceptedLine = nil
+        }
+
         let source = CommandCompletion.Source(
             history: ssh.history,
             snippets: ssh.customSnippets.map { $0.command } + SSHStore.builtinSnippets.map { $0.command },
             remoteCommands: remoteCommands
         )
-        let next = CommandCompletion.suggestions(for: word, source: source)
-        if next != suggestions { suggestions = next }
-    }
-
-    /// 点击补全候选: 只发送候选与当前词的差值。
-    /// 候选等于当前词、或已不是其前缀 (回显延迟导致候选条过期) 时忽略本次点击,
-    /// 绝不整串发送 - 否则会造成 codex -> codexcodex 这类重复输入
-    private func applySuggestion(_ s: String) {
-        let word = resolvedInputWord()
-        guard s != word, s.hasPrefix(word), word.count < s.count else { return }
-        let suffix = String(s.dropFirst(word.count))
-        session.sendText(suffix)
-        session.noteTyped(suffix)
-    }
-
-    /// 补全候选条: 有候选时显示在特殊键栏上方
-    private var suggestionBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Image(systemName: "wand.and.stars")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(suggestions, id: \.self) { s in
-                    Button {
-                        applySuggestion(s)
-                    } label: {
-                        Text(s)
-                            .font(.system(.caption, design: .monospaced))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(Color.blue.opacity(0.16)))
-                            .foregroundStyle(Color.blue)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+        let next = CommandCompletion.candidates(for: line, source: source)
+        if next != candidates {
+            candidates = next
+            selectedIndex = 0
         }
+    }
+
+    /// 行内 ghost 提示: 最佳候选相对当前输入行的剩余部分 (像 fish 那样暗色显示)
+    private var ghostHint: TerminalGhost? {
+        guard !candidates.isEmpty else { return nil }
+        let candidate = candidates.indices.contains(selectedIndex) ? candidates[selectedIndex] : candidates[0]
+        let line = effectiveTypedLine()
+        guard !line.isEmpty, candidate.text.count > line.count, candidate.text.hasPrefix(line) else { return nil }
+        // 光标必须落在提示符之后
+        let raw = session.screen.lineText(row: session.screen.cursorRow)
+        let promptLength = raw.count - CommandCompletion.stripPrompt(raw).count
+        guard session.screen.cursorCol > promptLength else { return nil }
+        return TerminalGhost(
+            text: String(candidate.text.dropFirst(line.count)),
+            row: session.screen.cursorRow,
+            col: session.screen.cursorCol
+        )
+    }
+
+    /// 接受候选: 候选以当前行开头时只补差值, 否则清空远程当前行后整行插入。
+    /// 绝不重复发送已输入的内容 (codex -> codexcodex 那类问题)
+    private func accept(_ candidate: CommandCompletion.Candidate) {
+        let line = effectiveTypedLine()
+        let text = candidate.text
+        if !line.isEmpty, text.hasPrefix(line) {
+            let suffix = String(text.dropFirst(line.count))
+            session.sendText(suffix)
+            session.noteTyped(suffix)
+        } else {
+            // Ctrl+U 清掉远程当前行 (bash/zsh/fish 通用), 再插入整条候选
+            session.sendText("\u{15}")
+            session.noteLineCleared()
+            session.sendText(text)
+            session.noteTyped(text)
+        }
+        acceptedLine = text
+        candidates = []
+        selectedIndex = 0
+    }
+
+    /// 候选上下移动
+    private func moveSelection(_ delta: Int) {
+        guard !candidates.isEmpty else { return }
+        let next = selectedIndex + delta
+        guard next >= 0, next < candidates.count else { return }
+        selectedIndex = next
+    }
+
+    /// 接受当前选中的候选
+    private func acceptSelected() {
+        guard candidates.indices.contains(selectedIndex) else { return }
+        accept(candidates[selectedIndex])
+    }
+
+    /// 关闭候选面板 (Esc)
+    private func dismissCandidates() {
+        candidates = []
+        selectedIndex = 0
+    }
+
+    /// 上下键: 候选面板可见时用于选择, 否则发给远程 (浏览命令历史)
+    private func handleArrowKey(_ delta: Int) {
+        if !candidates.isEmpty {
+            moveSelection(delta)
+        } else {
+            session.send(session.screen.arrowSequence(delta < 0 ? 1 : 2))
+        }
+    }
+
+    /// Termius 风格补全面板: 位于终端与特殊键栏之间的竖排候选列表。
+    /// 面板占用真实布局空间, 终端随之变高, 正在输入的那一行始终可见
+    private var completionPanel: some View {
+        ZStack {
+            if !candidates.isEmpty {
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.caption2)
+                            .foregroundStyle(Color.blue)
+                        Text("补全 \(candidates.count)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                        Spacer()
+                        Text("↑↓ 选择 · Tab 插入 · Esc 关闭")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
+                                candidateRow(candidate, selected: index == selectedIndex)
+                            }
+                        }
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(height: candidates.isEmpty ? 0 : Self.completionPanelHeight)
+        .clipped()
         .background(terminalBackground)
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(Color.white.opacity(0.08))
                 .frame(height: 0.5)
         }
+    }
+
+    /// 候选面板占位高度 (终端相应上移)
+    private var completionPanelOffset: CGFloat {
+        candidates.isEmpty ? 0 : Self.completionPanelHeight
+    }
+
+    /// 单条候选
+    private func candidateRow(_ candidate: CommandCompletion.Candidate, selected: Bool) -> some View {
+        Button {
+            accept(candidate)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: candidate.kind.symbolName)
+                    .font(.caption2)
+                    .foregroundStyle(selected ? Color.blue : Color.secondary)
+                    .frame(width: 14)
+                Text(candidate.text)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                Text(candidate.kind.label)
+                    .font(.caption2)
+                    .foregroundStyle(selected ? Color.blue.opacity(0.95) : Color.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(selected ? Color.blue.opacity(0.22) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Termius 风格特殊键工具栏
@@ -356,7 +516,11 @@ struct SSHView: View {
                     session.sendText("\u{1B}")
                 }
                 keyButton("TAB") {
-                    session.sendText("\u{9}")
+                    if candidates.isEmpty {
+                        session.sendText("\u{9}")
+                    } else {
+                        acceptSelected()
+                    }
                 }
                 keyButton("^", active: ctrlSticky) {
                     ctrlSticky.toggle()
@@ -366,10 +530,10 @@ struct SSHView: View {
                     session.send(session.screen.arrowSequence(4))
                 }
                 keyButton(systemImage: "chevron.up") {
-                    session.send(session.screen.arrowSequence(1))
+                    handleArrowKey(-1)
                 }
                 keyButton(systemImage: "chevron.down") {
-                    session.send(session.screen.arrowSequence(2))
+                    handleArrowKey(1)
                 }
                 keyButton(systemImage: "chevron.right") {
                     session.send(session.screen.arrowSequence(3))
@@ -486,6 +650,7 @@ struct SSHView: View {
             focusToken: focusToken,
             onText: handleKeyboardText,
             onReturn: {
+                dismissCandidates()
                 session.sendText("\r")
                 session.noteTyped("\r")
             }
@@ -501,9 +666,22 @@ struct SSHView: View {
         if ctrlSticky {
             ctrlSticky = false
             for ch in text {
-                session.send(Data([Self.controlCode(ch)]))
+                let code = Self.controlCode(ch)
+                session.send(Data([code]))
+                // Ctrl+C / Ctrl+U 会清空远程当前行, 同步清掉本地跟踪
+                if code == 3 || code == 21 { session.noteLineCleared() }
             }
             return
+        }
+        // 候选面板可见时: 上下键选择候选, Tab 插入, Esc 关闭面板
+        if !candidates.isEmpty {
+            switch text {
+            case "\u{1B}[A", "\u{1B}OA": moveSelection(-1); return
+            case "\u{1B}[B", "\u{1B}OB": moveSelection(1); return
+            case "\u{1B}": dismissCandidates(); return
+            case "\t": acceptSelected(); return
+            default: break
+            }
         }
         session.sendText(text)
         session.noteTyped(text)

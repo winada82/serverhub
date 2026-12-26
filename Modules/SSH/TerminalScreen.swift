@@ -89,6 +89,9 @@ final class TerminalScreen {
     private var savedMainGrid: [[TerminalCell]]?
     private var useAltScreen = false
 
+    /// 是否处于全屏程序 (vim/top/codex 等 TUI): 此时不做命令补全
+    var isAltScreen: Bool { useAltScreen }
+
     private(set) var cursorRow = 0
     private(set) var cursorCol = 0
     private(set) var cursorVisible = true
