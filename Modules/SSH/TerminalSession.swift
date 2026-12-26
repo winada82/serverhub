@@ -240,7 +240,7 @@ final class TerminalSession: ObservableObject {
     /// 计算差值导致重复发送 (如 codex -> codexcodex)
     var currentTypedToken: String {
         if pendingInput.hasSuffix(" ") || pendingInput.hasSuffix("\t") { return "" }
-        pendingInput.split(whereSeparator: { $0 == " " || $0 == "\t" }).last.map(String.init) ?? ""
+        return pendingInput.split(whereSeparator: { $0 == " " || $0 == "\t" }).last.map(String.init) ?? ""
     }
 
     // MARK: 尺寸 / 清理
