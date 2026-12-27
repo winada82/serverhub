@@ -27,7 +27,11 @@ targets:
       - Core
       - Modules
       - Features
+      - Shared
     dependencies:
+      # 灵动岛 / 锁屏实时活动 (Widget Extension, 需要随 App 一起安装)
+      - target: ServerHubLiveActivity
+        embed: true
       - package: SwiftNIOSSH
         products:
           - NIOSSH
@@ -62,3 +66,28 @@ targets:
         UIBackgroundModes:
           - audio
           - voip
+        # 灵动岛 / 锁屏实时活动 (SSH 会话状态与计时)
+        NSSupportsLiveActivities: true
+
+  # 灵动岛 / 锁屏实时活动 (Widget Extension)
+  ServerHubLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - LiveActivity
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.winad.serverhub.liveactivity
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: LiveActivity/Info.plist
+      properties:
+        CFBundleDisplayName: ServerHub
+        CFBundleShortVersionString: "1.2.53"
+        CFBundleVersion: "53"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

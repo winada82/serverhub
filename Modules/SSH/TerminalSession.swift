@@ -70,6 +70,37 @@ final class TerminalSession: ObservableObject {
         }
     }
 
+    // MARK: 灵动岛实时活动
+
+    /// SSH 连上后启动实时活动 (灵动岛 / 锁屏显示主机与连接时长)
+    private func startLiveActivity(for host: SSHHostConfig) {
+        Task { @MainActor in
+            let detail: String
+            let cmd = host.startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cmd.contains("tmux") {
+                // tmux new-session -A -s codex -> 显示 "tmux: codex"
+                let parts = cmd.split(separator: "-s").last.map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                } ?? ""
+                detail = parts.isEmpty ? "tmux" : "tmux: \(parts)"
+            } else {
+                detail = cmd
+            }
+            SSHLiveActivityController.shared.start(
+                host: host.trimmedHost,
+                user: host.username.isEmpty ? "root" : host.username,
+                title: host.displayName,
+                detail: detail
+            )
+        }
+    }
+
+    private func endLiveActivity() {
+        Task { @MainActor in
+            SSHLiveActivityController.shared.end()
+        }
+    }
+
     /// 会话存活期间: 禁止自动锁屏 (App 留在前台) + 后台静音保活
     private func applyKeepAlive(active: Bool) {
         DispatchQueue.main.async {
@@ -133,6 +164,7 @@ final class TerminalSession: ObservableObject {
                 self.scheduleRender()
             }
             self.applyKeepAlive(active: true)
+            self.startLiveActivity(for: host)
         } catch {
             await MainActor.run {
                 if let hostKeyError = error as? SSHHostKeyValidationError {
@@ -187,6 +219,7 @@ final class TerminalSession: ObservableObject {
         isRunning = false
         statusText = "已断开"
         applyKeepAlive(active: false)
+        endLiveActivity()
     }
 
     private func handleExit(_ code: Int) {
@@ -194,11 +227,13 @@ final class TerminalSession: ObservableObject {
         sessionEnded = true
         isRunning = false
         statusText = code == 0 ? "会话已结束" : "会话结束 (退出码 \(code))"
+        endLiveActivity()
     }
 
     private func handleDisconnect() {
         isRunning = false
         applyKeepAlive(active: false)
+        endLiveActivity()
         guard statusText == "已连接" || statusText == "连接中…" else { return }
         if userDisconnected {
             statusText = "已断开"
@@ -220,6 +255,9 @@ final class TerminalSession: ObservableObject {
         let attempt = reconnectAttempts
         let delay = min(Double(1 << (attempt - 1)), 8.0)  // 1s, 2s, 4s, 8s, 8s
         statusText = "连接断开, \(Int(delay))s 后自动重连 (\(attempt)/\(Self.maxAutoReconnectAttempts))…"
+        Task { @MainActor in
+            SSHLiveActivityController.shared.update(status: "重连中…")
+        }
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
