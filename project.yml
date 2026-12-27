@@ -58,3 +58,7 @@ targets:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: "用于连接局域网内的服务器并读取监控数据"
+        # SSH 会话保活: audio 用于播放静音音频保持后台不被挂起, voip 允许保持网络连接
+        UIBackgroundModes:
+          - audio
+          - voip

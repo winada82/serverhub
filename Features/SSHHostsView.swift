@@ -416,6 +416,32 @@ struct SSHHostEditorView: View {
             }
 
             Section {
+                TextField("登录后自动执行 (可留空)", text: $draft.startupCommand, axis: .vertical)
+                    .font(.system(.footnote, design: .monospaced))
+                    .lineLimit(1...3)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                HStack(spacing: 10) {
+                    Button {
+                        draft.startupCommand = "tmux new-session -A -s codex"
+                    } label: {
+                        Label("tmux 会话", systemImage: "rectangle.split.2x1")
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        draft.startupCommand = ""
+                    } label: {
+                        Label("清空", systemImage: "xmark.circle")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } header: {
+                Text("启动命令")
+            } footer: {
+                Text("用 tmux 承载长任务: 手机息屏或断线后, 进程仍在服务器上继续跑; 重连会自动接回同一个会话 (示例: tmux new-session -A -s codex)。")
+            }
+
+            Section {
                 Button {
                     Task {
                         testing = true

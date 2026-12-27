@@ -45,6 +45,21 @@ struct SettingsView: View {
                     Text("每台服务器的地址、Token、轮询间隔和告警阈值都在「服务器管理」里单独配置。")
                 }
 
+                Section {
+                    Toggle("会话期间保持屏幕常亮", isOn: Binding(
+                        get: { SSHSessionPreferences.keepScreenAwake },
+                        set: { SSHSessionPreferences.keepScreenAwake = $0 }
+                    ))
+                    Toggle("后台保持 SSH 连接", isOn: Binding(
+                        get: { SSHSessionPreferences.keepAliveInBackground },
+                        set: { SSHSessionPreferences.keepAliveInBackground = $0 }
+                    ))
+                } header: {
+                    Text("SSH 会话")
+                } footer: {
+                    Text("保持屏幕常亮: 连接期间不自动锁屏, 连接不会被系统回收。\n后台保活: 锁屏或切走后用静音音频让 App 不被挂起 (略微耗电)。\n两者都无法阻止 iOS 在资源紧张时终止 App —— 长任务请配合服务端 tmux, 断线重连后自动接回。")
+                }
+
                 Section("关于") {
                     LabeledContent("版本", value: appVersionText)
                     SignatureRemainingRow()

@@ -186,6 +186,12 @@ struct SSHView: View {
                 if !command.isEmpty { ssh.pushHistory(command) }
             }
         }
+        .onDisappear {
+            // 离开终端: 断开连接并释放保活资源 (屏幕常亮 / 后台静音声)
+            session.disconnect()
+            UIApplication.shared.isIdleTimerDisabled = false
+            SSHBackgroundKeepAlive.shared.stop()
+        }
         // 本地输入变化时立刻刷新候选 (比定时轮询更跟手)
         .onChange(of: session.typedInputVersion) { _, _ in
             refreshSuggestions()

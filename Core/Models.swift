@@ -149,10 +149,14 @@ struct SSHHostConfig: Codable, Equatable, Identifiable {
     var favorite = false
     var note: String = ""
     var lastConnected: Date?
+    /// 登录后自动执行的命令 (例如 "tmux new-session -A -s codex")
+    /// 用 tmux 承载长任务, 手机息屏/断线后进程仍在服务器上跑, 重连即可接回
+    var startupCommand: String = ""
 
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, username, password, privateKey, pinnedHostKeys
         case group, color, favorite, note, lastConnected
+        case startupCommand
     }
 
     init() {}
@@ -172,6 +176,7 @@ struct SSHHostConfig: Codable, Equatable, Identifiable {
         favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
+        startupCommand = try c.decodeIfPresent(String.self, forKey: .startupCommand) ?? ""
     }
 
     var trimmedHost: String {

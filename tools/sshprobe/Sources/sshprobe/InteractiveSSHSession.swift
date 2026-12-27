@@ -41,11 +41,19 @@ final class InteractiveSSHSession {
 
     private let cols: Int
     private let rows: Int
+    /// 登录后自动执行的命令 (例如 tmux new-session -A -s codex)
+    private let startupCommand: String
 
-    init(info: SSHConnectionInfo, cols: Int = 80, rows: Int = 24) {
+    init(
+        info: SSHConnectionInfo,
+        cols: Int = 80,
+        rows: Int = 24,
+        startupCommand: String = ""
+    ) {
         self.info = info
         self.cols = max(20, cols)
         self.rows = max(5, rows)
+        self.startupCommand = startupCommand
         self.manager = .shared
     }
 
@@ -89,6 +97,14 @@ final class InteractiveSSHSession {
 
             // 等待 pty-req + shell 请求完成
             try await readyPromise.futureResult.get()
+
+            // 登录后自动执行启动命令 (典型用途: tmux 承载长任务)
+            let cmd = startupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cmd.isEmpty {
+                // 稍等一下让远端 shell 先吐出提示符, 回显更干净
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                send(Data((cmd + "\n").utf8))
+            }
         } catch {
             childChannel?.close(promise: nil)
             childChannel = nil

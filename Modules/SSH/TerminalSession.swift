@@ -53,6 +53,33 @@ final class TerminalSession: ObservableObject {
         ) { [weak self] _ in
             self?.recoverAfterBackground()
         }
+        // 即将进后台: 申请一段宽限期, 尽量让连接平稳过渡 (静音声保活同时生效)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            SSHBackgroundKeepAlive.shared.beginBackgroundTask()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            SSHBackgroundKeepAlive.shared.endBackgroundTask()
+        }
+    }
+
+    /// 会话存活期间: 禁止自动锁屏 (App 留在前台) + 后台静音保活
+    private func applyKeepAlive(active: Bool) {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = active && SSHSessionPreferences.keepScreenAwake
+            if active {
+                SSHBackgroundKeepAlive.shared.start()
+            } else {
+                SSHBackgroundKeepAlive.shared.stop()
+            }
+        }
     }
 
     // MARK: 连接管理
@@ -78,7 +105,12 @@ final class TerminalSession: ObservableObject {
             privateKey: host.privateKey,
             pinnedHostKeys: host.pinnedHostKeys
         )
-        let session = InteractiveSSHSession(info: info, cols: cols, rows: rows)
+        let session = InteractiveSSHSession(
+            info: info,
+            cols: cols,
+            rows: rows,
+            startupCommand: host.startupCommand
+        )
         session.onData = { [weak self] data in
             self?.feed(data)
         }
@@ -100,6 +132,7 @@ final class TerminalSession: ObservableObject {
                 self.screen.clearAll()
                 self.scheduleRender()
             }
+            self.applyKeepAlive(active: true)
         } catch {
             await MainActor.run {
                 if let hostKeyError = error as? SSHHostKeyValidationError {
@@ -153,6 +186,7 @@ final class TerminalSession: ObservableObject {
         ssh = nil
         isRunning = false
         statusText = "已断开"
+        applyKeepAlive(active: false)
     }
 
     private func handleExit(_ code: Int) {
@@ -164,6 +198,7 @@ final class TerminalSession: ObservableObject {
 
     private func handleDisconnect() {
         isRunning = false
+        applyKeepAlive(active: false)
         guard statusText == "已连接" || statusText == "连接中…" else { return }
         if userDisconnected {
             statusText = "已断开"
