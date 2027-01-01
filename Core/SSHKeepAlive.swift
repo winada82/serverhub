@@ -48,7 +48,7 @@ final class SSHBackgroundKeepAlive: NSObject {
     private var watchdog: DispatchSourceTimer?
     private var observersAdded = false
 
-    private init() {}
+    private override init() {}
 
     /// 会话开始时调用
     func start() {
