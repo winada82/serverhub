@@ -227,18 +227,20 @@ final class TerminalSession: ObservableObject {
         sessionEnded = true
         isRunning = false
         statusText = code == 0 ? "会话已结束" : "会话结束 (退出码 \(code))"
+        applyKeepAlive(active: false)
         endLiveActivity()
     }
 
     private func handleDisconnect() {
         isRunning = false
-        applyKeepAlive(active: false)
         endLiveActivity()
         guard statusText == "已连接" || statusText == "连接中…" else { return }
         if userDisconnected {
             statusText = "已断开"
+            applyKeepAlive(active: false)
             return
         }
+        // 进入自动重连窗口: 保活保持开启 (后台静音音频帮助网络存活, 提高重连成功率)
         scheduleAutoReconnect()
     }
 
@@ -249,6 +251,7 @@ final class TerminalSession: ObservableObject {
         guard pendingHostKeyChallenge == nil else { return }  // 等用户确认主机密钥
         guard reconnectAttempts < Self.maxAutoReconnectAttempts else {
             statusText = "自动重连失败, 请检查网络后手动重连"
+            applyKeepAlive(active: false)
             return
         }
         reconnectAttempts += 1
